@@ -16,7 +16,8 @@ function setup(statusResponse, options = {}) {
   const statuses = [];
   let saved = options.noSaved ? null : { taskId: "task-existing", sku: "AMZ-B0BWND9WBR" };
   const context = {
-    safeDraftPayload: () => ({ data: { sku: "AMZ-B0BWND9WBR", categoryId: "1234" } }),
+    state: { product: options.noProduct ? null : { asin: "B0BWND9WBR" }, designerRunning: Boolean(options.designerRunning) },
+    safeDraftPayload: () => ({ data: { sku: "AMZ-B0BWND9WBR", categoryId: options.noCategory ? "" : "1234" } }),
     validateDraftInput: () => options.validationError || "",
     savedDraftTask: () => saved,
     forgetDraftTask: () => { saved = null; },
@@ -77,4 +78,26 @@ test("valid new draft still submits once", async () => {
   await context.run();
   assert.deepEqual(actions, ["create-draft"]);
   assert.equal(getSaved().taskId, "new-task");
+});
+
+
+test("empty popup reports missing Amazon import instead of missing category", async () => {
+  const { context, actions, statuses } = setup(null, { noSaved: true, noProduct: true, noCategory: true });
+  await context.run();
+  assert.deepEqual(actions, []);
+  assert.match(statuses.at(-1).message, /Amazon-Produkt importieren/);
+});
+
+test("draft action during automatic designer does not send an incomplete payload", async () => {
+  const { context, actions, statuses } = setup(null, { noSaved: true, designerRunning: true });
+  await context.run();
+  assert.deepEqual(actions, []);
+  assert.match(statuses.at(-1).message, /Listing Designer/);
+});
+
+test("loaded product without category receives actionable category guidance", async () => {
+  const { context, actions, statuses } = setup(null, { noSaved: true, noCategory: true });
+  await context.run();
+  assert.deepEqual(actions, []);
+  assert.match(statuses.at(-1).message, /Kategorie.*suchen.*übernehmen/i);
 });
