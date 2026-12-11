@@ -794,8 +794,25 @@
       const aliases = ['sku','custom label','custom label (sku)','custom label sku','benutzerdefinierte kennzeichnung','benutzerdefinierte kennzeichnung (sku)','benutzerdefiniertes etikett (sku)','artikelnummer (sku)','bestandseinheit (sku)'];
       // Read the explicit labelled identity even while an editor dialog hides
       // the background form from accessibility. Never use titles/body text.
-      const fields = all(document,'input:not([type="hidden"]),textarea').filter(el => el.isConnected && ['INPUT','TEXTAREA'].includes(el.tagName) && el.getAttribute?.('type') !== 'hidden' && labels(el).some(label=>aliases.includes(label)));
-      const values = fields.map(el=>String(el.value ?? ''));
+      const inputs = all(document,'input:not([type="hidden"]),textarea').filter(el =>
+        el.isConnected && (el.tagName==='TEXTAREA'||(el.tagName==='INPUT' &&
+        ['text',''].includes(clean(el.type || el.getAttribute?.('type')).toLowerCase()))));
+      const fields = new Set(inputs.filter(el=>labels(el).some(label=>aliases.includes(label))));
+      // German Seller Hub renders an unlabelled text input beside an exact
+      // field-specific help button; its separate visibility checkbox is not SKU.
+      // Resolve only within the nearest bounded ancestor containing one text
+      // control; never search for an AMZ-looking string across the whole page.
+      const helpButtons=all(document,'button').filter(el=>el.isConnected &&
+        /^hilfe-tipp zu feld bestandseinheit \(sku\)$/i.test(clean(el.getAttribute?.('aria-label'))));
+      for(const button of helpButtons){
+        let parent=button.parentElement;
+        for(let depth=0;parent && parent!==document.body && parent!==document.documentElement && depth<6;depth++,parent=parent.parentElement){
+          const candidates=inputs.filter(el=>parent.contains(el));
+          if(candidates.length>1)return '';
+          if(candidates.length===1){fields.add(candidates[0]);break;}
+        }
+      }
+      const values = [...fields].map(el=>String(el.value ?? ''));
       if (!values.length || values.some(v=>!/^AMZ-[A-Z0-9]{10}$/.test(v))) return '';
       return new Set(values).size === 1 ? values[0] : '';
     };
