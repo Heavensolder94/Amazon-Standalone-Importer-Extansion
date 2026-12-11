@@ -103,16 +103,64 @@
     try { localStorage.setItem(DRAFT_TASKS_STORAGE_KEY, JSON.stringify(tasks || {})); } catch {}
   }
 
+  // FX_DRAFT only carries the official eleven-column template. Preserve the
+  // other already prepared fields with the exact existing task, without
+  // treating a configured inventory location as proof of dispatch origin.
+  function draftCompletionSnapshot(payload, sku) {
+    const asin = recoveryAsin(sku);
+    const categoryId = String(payload?.categoryId || '').trim();
+    if (!asin || recoveryAsin(payload?.sourceProductId) !== asin ||
+        recoveryAsin(payload?.sku) !== asin || !/^\d{2,12}$/.test(categoryId)) return null;
+    const clean = (value, max = 180) => String(value ?? '').trim().slice(0, max);
+    const setup = typeof state === 'object' && state ? state.ebaySetup || {} : {};
+    const policy = (id, entries) => {
+      const key = clean(id, 100);
+      const matches = Array.isArray(entries) ? entries.filter(entry => clean(entry?.id, 100) === key) : [];
+      return {id: key, name: key && matches.length === 1 ? clean(matches[0].name) : ''};
+    };
+    const aspects = payload?.itemSpecifics;
+    const itemSpecifics = Object.fromEntries(Object.entries(aspects && typeof aspects === 'object' && !Array.isArray(aspects) ? aspects : {})
+      .slice(0, 60).map(([name, raw]) => [
+        clean(name, 70), (Array.isArray(raw) ? raw : [raw])
+          .filter(value => typeof value === 'string' || typeof value === 'number')
+          .map(value => clean(value, 120)).filter(Boolean).slice(0, 30)
+      ]).filter(([name, values]) => name && values.length));
+    const locationKey = clean(payload.merchantLocationKey, 100);
+    const locations = Array.isArray(setup.locations) ? setup.locations.filter(entry => clean(entry?.merchantLocationKey, 100) === locationKey) : [];
+    const location = locationKey && locations.length === 1 ? locations[0] : {};
+    return {
+      sku, categoryId, categoryName: clean(payload.categoryName),
+      itemSpecifics,
+      policies: {
+        fulfillment: policy(payload.fulfillmentPolicyId, setup.fulfillmentPolicies),
+        payment: policy(payload.paymentPolicyId, setup.paymentPolicies),
+        return: policy(payload.returnPolicyId, setup.returnPolicies)
+      },
+      location: {
+        merchantLocationKey: locationKey, city: clean(location.city, 64),
+        postalCode: clean(location.postalCode, 20), country: clean(location.country, 2),
+        dispatchVerified: false
+      }
+    };
+  }
+
   function rememberDraftTask(payload, body) {
     const key = sourceKey(payload);
     const taskId = String(body?.taskId || '').trim();
     if (!key || !taskId) return;
+    const sku = String(body?.sku || payload?.sku || '').trim();
+    const identities = [payload?.sku, payload?.sourceProductId, sku].map(recoveryAsin).filter(Boolean);
+    if (new Set(identities).size > 1) return;
     const tasks = readDraftTasks();
+    const previous = tasks[key];
+    const completion = previous?.taskId === taskId && previous?.sku === sku && previous.completion?.sku === sku
+      ? previous.completion : draftCompletionSnapshot(payload, sku);
     tasks[key] = {
       taskId,
-      sku: String(body?.sku || payload?.sku || '').trim(),
+      sku,
       feedType: String(body?.feedType || '').trim(),
-      savedAt: Date.now()
+      savedAt: Date.now(),
+      ...(completion ? {completion} : {})
     };
     writeDraftTasks(tasks);
   }
