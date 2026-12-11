@@ -205,6 +205,29 @@
     return /selection/i.test(clean(meta.mode)) ? '' : textValue;
   }
 
+  // Infer only an explicitly named mains USB-C adapter, and only use a value
+  // actually offered by this eBay aspect. Never derive a product type from
+  // the generated listing description or override an existing selection.
+  function usbPowerAdapterProductType(name, meta) {
+    if (!/^(produktart|produkttyp|product type|item type)$/.test(normalizeText(name))) return '';
+    const title = normalizeText(state.product?.title);
+    if (!/\busb c\b/.test(title)) return '';
+    if (!/\b(?:power adapter|wall charger|ac adapter|netzteil|netzadapter|netzladegerat|wandladegerat|steckernetzteil|ladeadapter)\b/.test(title)) return '';
+    if (/\b(?:kabel|cable|case|cover|hulle|halterung|holder|mount|schutz|steckeraufsatz)\b/.test(title)) return '';
+    const allowed = Array.isArray(meta?.values) ? meta.values.filter(value => typeof value === 'string') : [];
+    const aliases = [
+      'usb c netzteil','usb c netzadapter','usb c ladegerat','usb c ladeadapter',
+      'netzteil','netzadapter','netzgerat','netzladegerat',
+      'wandladegerat','steckernetzteil','steckerladegerat','ladeadapter',
+      'usb ladegerat','ladegerat','ac adapter','power adapter','wall charger'
+    ];
+    for (const alias of aliases) {
+      const match = allowed.find(candidate => normalizeText(candidate) === alias);
+      if (match) return match;
+    }
+    return '';
+  }
+
   getCurrentProduct = async function getCurrentProductWithCommerceData() {
     const product = await originalGetCurrentProduct();
     if (!product || typeof product !== 'object') return product;
@@ -269,7 +292,7 @@
     for (const name of names) {
       if (Array.isArray(current[name]) && current[name].length) continue;
       const meta = aspects.find((aspect) => aspect?.name === name) || {};
-      const value = fitAllowedValue(knownDetailValue(name), meta);
+      const value = fitAllowedValue(knownDetailValue(name), meta) || usbPowerAdapterProductType(name, meta);
       if (value) current[name] = [value];
     }
 
