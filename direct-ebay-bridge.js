@@ -495,6 +495,15 @@
     event?.preventDefault?.();
     event?.stopImmediatePropagation?.();
 
+    if (typeof state === 'undefined' || !state?.product) {
+      setStatus('Bitte zuerst „Amazon-Produkt importieren“ auswählen oder ein vorbereitetes Sammelkorb-Produkt laden.', 'warn');
+      return;
+    }
+    if (state.designerRunning) {
+      setStatus('Der Listing Designer bereitet den Artikel noch vor. Erst nach Abschluss den eBay-Entwurf erstellen.', 'warn');
+      return;
+    }
+
     let built;
     try {
       built = typeof safeDraftPayload === 'function' ? safeDraftPayload() : { data: null, error: 'Draft-Payload ist nicht verfügbar.' };
@@ -514,8 +523,8 @@
     const payload = { ...built.data };
     delete payload.offerId;
     const categoryId = String(payload.categoryId || '').trim();
-    if (!/^\d{2,10}$/.test(categoryId)) {
-      setStatus('Für den eBay-Entwurf fehlt noch eine gültige eBay-Kategorie-ID.', 'err');
+    if (!/^\d{2,12}$/.test(categoryId)) {
+      setStatus('Keine gültige eBay-Kategorie vorhanden. Bitte im Listing Designer eine passende Kategorie suchen und übernehmen. Es wurde kein Entwurf erstellt.', 'err');
       return;
     }
 
