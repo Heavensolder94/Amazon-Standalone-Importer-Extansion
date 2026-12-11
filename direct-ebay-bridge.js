@@ -103,16 +103,73 @@
     try { localStorage.setItem(DRAFT_TASKS_STORAGE_KEY, JSON.stringify(tasks || {})); } catch {}
   }
 
+  // FX_DRAFT only carries the official eleven-column template. Preserve the
+  // other already prepared fields with the exact existing task, without
+  // treating a configured inventory location as proof of dispatch origin.
+  function draftCompletionSnapshot(payload, sku) {
+    const asin = recoveryAsin(sku);
+    const categoryId = String(payload?.categoryId || '').trim();
+    if (!asin || typeof state !== 'object' || recoveryAsin(state?.product?.asin) !== asin || state.designerRunning || recoveryAsin(payload?.sourceProductId) !== asin ||
+        recoveryAsin(payload?.sku) !== asin || !/^\d{2,12}$/.test(categoryId)) return null;
+    const clean = (value, max = 180) => String(value ?? '').trim().slice(0, max);
+    const setup = typeof state === 'object' && state ? state.ebaySetup || {} : {};
+    const policy = (id, entries) => {
+      const key = clean(id, 100);
+      const matches = Array.isArray(entries) ? entries.filter(entry => clean(entry?.id, 100) === key) : [];
+      return {id: key, name: key && matches.length === 1 ? clean(matches[0].name) : ''};
+    };
+    const aspects = payload?.itemSpecifics;
+    const itemSpecifics = Object.fromEntries(Object.entries(aspects && typeof aspects === 'object' && !Array.isArray(aspects) ? aspects : {})
+      .slice(0, 60).map(([name, raw]) => [
+        clean(name, 70), (Array.isArray(raw) ? raw : [raw])
+          .filter(value => typeof value === 'string' || typeof value === 'number')
+          .map(value => clean(value, 120)).filter(Boolean).slice(0, 30)
+      ]).filter(([name, values]) => name && values.length));
+    const locationKey = clean(payload.merchantLocationKey, 100);
+    const locations = Array.isArray(setup.locations) ? setup.locations.filter(entry => clean(entry?.merchantLocationKey, 100) === locationKey) : [];
+    const location = locationKey && locations.length === 1 ? locations[0] : {};
+    const completionContact = value => {
+      const fields = ['companyName','addressLine1','city','postalCode','country','email','phone','contactUrl'];
+      const entry = Object.fromEntries(fields.map(key => [key, clean(value?.[key], 180)]).filter(([,v])=>v));
+      // Do not infer the missing GPSR address or contact information.
+      return entry.companyName && entry.addressLine1 && entry.city && entry.postalCode &&
+        /^[A-Z]{2}$/.test(entry.country || '') && (entry.email || entry.phone || entry.contactUrl) ? entry : null;
+    };
+    return {
+      sku, categoryId, categoryName: clean(payload.categoryName), capturedAt: Date.now(),
+      itemSpecifics,
+      manufacturer: completionContact(payload.manufacturer),
+      responsiblePerson: completionContact(payload.responsiblePerson),
+      policies: {
+        fulfillment: policy(payload.fulfillmentPolicyId, setup.fulfillmentPolicies),
+        payment: policy(payload.paymentPolicyId, setup.paymentPolicies),
+        return: policy(payload.returnPolicyId, setup.returnPolicies)
+      },
+      location: {
+        merchantLocationKey: locationKey, city: clean(location.city, 64),
+        postalCode: clean(location.postalCode, 20), country: clean(location.country, 2),
+        dispatchVerified: false
+      }
+    };
+  }
+
   function rememberDraftTask(payload, body) {
     const key = sourceKey(payload);
     const taskId = String(body?.taskId || '').trim();
     if (!key || !taskId) return;
+    const sku = String(body?.sku || payload?.sku || '').trim();
+    const identities = [payload?.sku, payload?.sourceProductId, sku].map(recoveryAsin).filter(Boolean);
+    if (new Set(identities).size > 1) return;
     const tasks = readDraftTasks();
+    const previous = tasks[key];
+    const completion = draftCompletionSnapshot(payload, sku) || (previous?.taskId === taskId && previous?.sku === sku && previous.completion?.sku === sku
+      ? previous.completion : null);
     tasks[key] = {
       taskId,
-      sku: String(body?.sku || payload?.sku || '').trim(),
+      sku,
       feedType: String(body?.feedType || '').trim(),
-      savedAt: Date.now()
+      savedAt: Date.now(),
+      ...(completion ? {completion} : {})
     };
     writeDraftTasks(tasks);
   }
@@ -635,7 +692,7 @@
     }
     const verifiedSku = chosen ? String(chosen.sku).toUpperCase() : identity.sku;
     const originalSource = recoveryAsin(payload.sourceProductId);
-    const recoveryPayload = chosen ? {
+    const recoveryPayload = chosen && (identity.error || originalSource !== verifiedSku.slice(4)) ? {
       sku: verifiedSku,
       sourceProductId: 'amazon:' + verifiedSku.slice(4),
       environment: 'production',
@@ -686,6 +743,14 @@
     setStatus('Vorhandenen eBay-Feed-Task prüfen und mit ELYON synchronisieren …', 'warn');
     try {
       const session = await readSellerSession();
+      // The status endpoint does not independently establish the uploaded SKU.
+      // For a freshly prepared product, use the existing exact-SKU CSV recovery
+      // against the same saved task to hydrate or refresh completion data.
+      if (saved.sku === verifiedSku && typeof draftCompletionSnapshot === 'function' &&
+          draftCompletionSnapshot(recoveryPayload, verifiedSku)) {
+        await recoverSelectedTask(session, recoveryPayload, {taskId: saved.taskId, sku: saved.sku});
+        return;
+      }
       const result = await checkSavedTask(session, recoveryPayload, saved);
       if (!result) {
         setStatus('Der gespeicherte eBay-Task konnte nicht geprüft werden. Kein neuer eBay-Entwurf wurde angelegt.', 'warn');
@@ -695,6 +760,234 @@
     } catch (error) {
       setStatus('Abgleich fehlgeschlagen: ' + String(error?.message || 'Unbekannter Fehler'), 'err');
     }
+  }
+
+  // Runs only in the user-selected, already existing draft tab via activeTab.
+  // Self-contained because Chrome serializes executeScript functions.
+  async function completeOpenDraft(request = {}) {
+    const clean = value => String(value ?? '').trim();
+    const norm = value => clean(value).normalize('NFKC').toLowerCase().replace(/\s+/g,' ');
+    const optionNorm = value => norm(value).replace(/\s*[\[(]\s*\d+\s+(?:angebote|listings)\s*[\])]\s*$/i,'');
+    const all = (root, selector) => Array.from(root?.querySelectorAll?.(selector) || []);
+    const visible = el => {
+      if (!el?.isConnected || el.hidden || el.disabled || el.closest?.('[hidden],[aria-hidden="true"]')) return false;
+      const style = getComputedStyle(el);
+      return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0' &&
+        (typeof el.getClientRects !== 'function' || el.getClientRects().length > 0);
+    };
+    const controls = root => all(root,'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]),textarea,select,[role="combobox"],button[aria-haspopup="listbox"]')
+      .filter(el => visible(el) && !el.readOnly && el.getAttribute?.('aria-disabled') !== 'true');
+    const labelNorm = value => norm(value).replace(/\s*(?:\*|\((?:erforderlich|required|pflichtfeld)\))\s*$/i,'').trim();
+    const labels = el => [
+      el.getAttribute?.('aria-label'), el.getAttribute?.('name'),
+      ...Array.from(el.labels || [], label=>label.textContent),
+      ...clean(el.getAttribute?.('aria-labelledby')).split(/\s+/).filter(Boolean).map(id=>document.getElementById(id)?.textContent)
+    ].filter(Boolean).map(labelNorm);
+    const exact = (a,b) => norm(a) === norm(b);
+    const draftId = () => {
+      const url = new URL(location.href);
+      const id = url.searchParams.get('draftId');
+      return url.origin === 'https://www.ebay.de' && /^\/lstng\/?$/.test(url.pathname) &&
+        /^\d{5,20}$/.test(id || '') && url.searchParams.get('mode') === 'AddItem' ? id : '';
+    };
+    const sku = () => {
+      const aliases = ['sku','custom label','custom label (sku)','custom label sku','benutzerdefinierte kennzeichnung','benutzerdefinierte kennzeichnung (sku)','benutzerdefiniertes etikett (sku)','artikelnummer (sku)','bestandseinheit (sku)'];
+      // Read the explicit labelled identity even while an editor dialog hides
+      // the background form from accessibility. Never use titles/body text.
+      const fields = all(document,'input:not([type="hidden"]),textarea').filter(el => el.isConnected && ['INPUT','TEXTAREA'].includes(el.tagName) && el.getAttribute?.('type') !== 'hidden' && labels(el).some(label=>aliases.includes(label)));
+      const values = fields.map(el=>String(el.value ?? ''));
+      if (!values.length || values.some(v=>!/^AMZ-[A-Z0-9]{10}$/.test(v))) return '';
+      return new Set(values).size === 1 ? values[0] : '';
+    };
+    const id = draftId(), pageSku = sku();
+    if (!id || !pageSku) return {ok:false,error:'Kein eindeutig identifizierbarer eBay-Entwurf. Öffne den vorhandenen Entwurf und blende gegebenenfalls das SKU-Feld ein.'};
+    if (request.mode === 'probe') return {ok:true,draftId:id,sku:pageSku};
+    const data = request.completion;
+    if (request.mode !== 'fill' || !data || request.draftId !== id || data.sku !== pageSku) return {ok:false,error:'Entwurf oder SKU stimmt nicht überein. Nichts geändert.'};
+    const stillCurrent = () => draftId() === id && sku() === pageSku;
+    const result = {ok:true,sku:pageSku,draftId:id,filled:[],skipped:[],existing:[],savedOrPublished:false};
+    const field = (root, names, predicate = ()=>true) => {
+      const keys = names.map(labelNorm);
+      const pool = controls(root).filter(predicate);
+      const direct = pool.filter(el => labels(el).some(label=>keys.includes(label)));
+      if (direct.length) return direct.length === 1 ? direct[0] : null;
+      // Seller Hub sometimes exposes an unlabelled input beside a section
+      // heading. Only accept a unique control within a tightly scoped ancestor.
+      const headings = all(root,'label,legend,h2,h3,h4,h5,span,div,p').filter(el=>visible(el) && el.children.length === 0 && keys.includes(labelNorm(el.textContent)));
+      const found = new Set();
+      for (const heading of headings) {
+        let parent=heading.parentElement;
+        for (let depth=0;parent && parent!==root && depth<4;depth++,parent=parent.parentElement) {
+          const candidates=pool.filter(el=>parent.contains(el));
+          if(candidates.length===1){found.add(candidates[0]);break;}
+          if(candidates.length>1)break;
+        }
+      }
+      return found.size===1?[...found][0]:null;
+    };
+    const isCombo = el => el?.getAttribute?.('role') === 'combobox' || el?.getAttribute?.('aria-haspopup') === 'listbox' || !!el?.getAttribute?.('aria-controls');
+    const currentValue = el => {
+      if (clean(el?.value) || clean(el?.getAttribute?.('aria-valuetext')) || clean(el?.getAttribute?.('data-value'))) return true;
+      if (el?.tagName === 'SELECT') return !!clean(el.value);
+      if (el?.tagName === 'BUTTON' || (el?.tagName !== 'INPUT' && isCombo(el))) return !!clean(el.textContent) && !/^(?:bitte (?:aus)?wählen|auswählen|select|keine auswahl)$/i.test(clean(el.textContent));
+      return false;
+    };
+    const setNative = (el,value) => {
+      if (!stillCurrent() || !visible(el) || currentValue(el)) return false;
+      const proto=el.tagName==='SELECT'?HTMLSelectElement.prototype:el.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;
+      const setter=Object.getOwnPropertyDescriptor(proto,'value')?.set;
+      if(!setter)return false;
+      setter.call(el,value);
+      el.dispatchEvent(new Event('input',{bubbles:true}));
+      el.dispatchEvent(new Event('change',{bubbles:true}));
+      return stillCurrent() && visible(el) && clean(el.value)===clean(value);
+    };
+    const safeListClick = el => {
+      if(!stillCurrent() || !visible(el) || /speichern|veröffentlichen|einstellen|publish|submit|save|löschen|delete/i.test(clean(el.getAttribute?.('aria-label') || el.textContent)))return false;
+      el.click();return true;
+    };
+    async function fill(root, names, value, {choiceOnly=false}={}) {
+      const name=names[0], wanted=clean(value);
+      if(!wanted){result.skipped.push(name+': keine gespeicherten Daten');return;}
+      if(!stillCurrent()){result.skipped.push(name+': Entwurf gewechselt');return;}
+      const el=field(root,names);
+      if(!el){result.skipped.push(name+': Feld nicht eindeutig sichtbar');return;}
+      if(currentValue(el)){result.existing.push(name);return;}
+      if(el.tagName==='SELECT'){
+        const matches=Array.from(el.options||[]).filter(opt=>!opt.disabled && clean(opt.value) && (exact(opt.value,wanted)||optionNorm(opt.textContent)===optionNorm(wanted)));
+        if(matches.length===1 && setNative(el,matches[0].value)){result.filled.push(name);return;}
+      }else if(isCombo(el) || (choiceOnly && el.tagName==='INPUT' && ['text',''].includes(clean(el.type)))){
+        const before=new Set(all(document,'[role="option"]').filter(visible));
+        if(safeListClick(el)){
+          await new Promise(resolve=>setTimeout(resolve,220));
+          const listIds=clean(el.getAttribute('aria-controls')||el.getAttribute('aria-owns')).split(/\s+/).filter(Boolean);
+          const linked=listIds.map(x=>document.getElementById(x)).filter(Boolean);
+          const options=all(document,'[role="option"]').filter(opt=>visible(opt) &&
+            (linked.length?linked.some(list=>list.contains(opt)):!before.has(opt)));
+          if(options.some(opt=>opt.getAttribute?.('aria-selected')==='true' || opt.getAttribute?.('aria-checked')==='true')){result.existing.push(name);return;}
+          const matches=options.filter(opt=>optionNorm(opt.textContent)===optionNorm(wanted));
+          if(matches.length===1 && safeListClick(matches[0])){
+            await new Promise(resolve=>setTimeout(resolve,220));
+            const displayed=el.value||el.getAttribute?.('aria-valuetext')||el.getAttribute?.('data-value')||el.textContent;
+            if(stillCurrent() && optionNorm(displayed)===optionNorm(wanted)){result.filled.push(name);return;}
+            result.skipped.push(name+': Auswahl ausgelöst, Übernahme im Formular nicht bestätigt');return;
+          }
+        }
+      }else if(!choiceOnly && ['INPUT','TEXTAREA'].includes(el.tagName) &&
+        (el.tagName==='TEXTAREA'||['text','email','tel','url',''].includes(clean(el.type))) &&
+        !el.getAttribute?.('list') && setNative(el,wanted)){result.filled.push(name);return;}
+      result.skipped.push(name+': kein sicher passender Wert/Feldtyp');
+    }
+    const categoryMatches = () => {
+      const expected=clean(data.categoryName).split(/\s*[>›]\s*/).at(-1);
+      const categoryIdField=field(document,['Kategorie-ID','Category ID']);
+      if(categoryIdField && clean(categoryIdField.value)) return clean(categoryIdField.value)===clean(data.categoryId);
+      const keys=['kategorie','artikelkategorie','category','item category'];
+      const heads=all(document,'h2,h3,h4,h5,legend,label,span,div').filter(el=>visible(el)&&!el.children.length&&keys.includes(norm(el.textContent)));
+      if(!expected)return false;
+      return heads.some(head=>{
+        let parent=head.parentElement;
+        for(let i=0;parent&&parent!==document.body&&i<4;i++,parent=parent.parentElement){
+          if(clean(parent.innerText).length>600)break;
+          if(all(parent,'span,div,p,button,a').some(el=>visible(el)&&!el.children.length&&
+            exact(clean(el.textContent).split(/\s*[>›]\s*/).at(-1),expected)))return true;
+        }
+        return false;
+      });
+    };
+    // These controls are only selected from exact existing options, never
+    // created and never overwritten. No policy names are invented.
+    for(const [label,key] of [['Versandbedingungen','fulfillment'],['Rücknahmebedingungen','return'],['Zahlungsbedingungen','payment']]){
+      await fill(document,[label],data.policies?.[key]?.name,{choiceOnly:true});
+    }
+    const aspectScopes=new Set();
+    for(const heading of all(document,'h2,h3,h4,h5,legend,span,div').filter(el=>visible(el)&&!el.children.length&&['artikelmerkmale','item specifics'].includes(norm(el.textContent)))){
+      let parent=heading.parentElement;
+      for(let depth=0;parent&&parent!==document.body&&depth<5;depth++,parent=parent.parentElement){
+        if(controls(parent).length && !/versandbedingungen|zahlungsbedingungen|artikelstandort|listing-beschreibung/i.test(clean(parent.innerText))){
+          aspectScopes.add(parent);break;
+        }
+      }
+    }
+    if(categoryMatches()&&aspectScopes.size===1){
+      const aspectScope=[...aspectScopes][0];
+      for(const [name,values] of Object.entries(data.itemSpecifics||{})){
+        if(!Array.isArray(values)||values.length!==1){result.skipped.push(name+': Mehrfachwert manuell prüfen');continue;}
+        // Do not treat policy, identity, price or action controls as aspects.
+        if(/sku|preis|price|versand|rücknahme|zahlung|standort|postleitzahl|speichern|veröffentlichen|einstellen|beschreibung|titel|kategorie/i.test(name)){continue;}
+        await fill(aspectScope,[name],values[0]);
+      }
+    }else result.skipped.push('Artikelmerkmale: Kategorie oder Merkmalsbereich nicht eindeutig bestätigt');
+    // Location is never inferred from the seller account. Only a separate
+    // user confirmation for this exact open draft permits prefill.
+    if(request.locationConfirmed===true && data.location?.city && data.location?.postalCode && data.location?.country==='DE'){
+      const findLocation = ()=>all(document,'[role="dialog"],dialog').filter(el=>visible(el)&&/artikelstandort|item location/i.test(clean(el.innerText)));
+      let scopes=findLocation();
+      if(!scopes.length){
+        const edits=all(document,'button').filter(el=>visible(el)&&exact(el.getAttribute('aria-label'),'Ihre Einstellungen - bearbeiten'));
+        if(edits.length===1&&safeListClick(edits[0])){await new Promise(resolve=>setTimeout(resolve,250));scopes=findLocation();}
+      }
+      if(scopes.length===1){
+        const country=field(scopes[0],['Land','Land/Region','Country','Country/Region']);
+        const countryLabel=country?.tagName==='SELECT'?country.selectedOptions?.[0]?.textContent:country?.value||country?.getAttribute?.('aria-valuetext');
+        if(['de','deutschland','germany'].includes(norm(countryLabel))){
+          await fill(scopes[0],['Ort','Stadt','City'],data.location.city);
+          await fill(scopes[0],['Postleitzahl','PLZ','Postal code'],data.location.postalCode);
+        }else result.skipped.push('Artikelstandort: Land nicht eindeutig Deutschland');
+      }else result.skipped.push('Artikelstandort: Einstellungsdialog nicht eindeutig sichtbar');
+    }else result.skipped.push('Artikelstandort: tatsächlichen Versandort bestätigen');
+    // GPSR contacts are only eligible when complete and the correct form is
+    // already open. Never create contact records or click their save buttons.
+    for(const [heading,contact] of [['Produkthersteller',data.manufacturer],['Verantwortliche Person',data.responsiblePerson]]){
+      if(!contact){result.skipped.push(heading+': vollständige belegte Kontaktdaten fehlen');continue;}
+      const scopes=all(document,'[role="dialog"],dialog,fieldset').filter(el=>visible(el)&&
+        all(el,'h2,h3,h4,legend').some(h=>visible(h)&&exact(h.textContent,heading)));
+      if(scopes.length!==1){result.skipped.push(heading+': Kontaktformular zuerst öffnen');continue;}
+      const scope=scopes[0];
+      const country=field(scope,['Land','Land/Region','Country']);
+      const countryLabel=country?.tagName==='SELECT'?country.selectedOptions?.[0]?.textContent:country?.value||country?.getAttribute?.('aria-valuetext');
+      const matchesCountry=norm(countryLabel)===norm(contact.country)||(contact.country==='DE'&&['deutschland','germany'].includes(norm(countryLabel)));
+      if(!matchesCountry){result.skipped.push(heading+': Land im Kontaktformular zuerst prüfen');continue;}
+      for(const [names,value] of [
+        [['Firmenname','Unternehmensname','Name des Unternehmens','Company name'],contact.companyName],
+        [['Straße und Hausnummer','Adresszeile 1','Address line 1'],contact.addressLine1],
+        [['Ort','Stadt','City'],contact.city],[['Postleitzahl','PLZ','Postal code'],contact.postalCode],
+        [['E-Mail','E-Mail-Adresse','Email'],contact.email],[['Telefon','Telefonnummer','Phone'],contact.phone],
+        [['Website','Kontakt-URL','Contact URL'],contact.contactUrl]
+      ]) if(value)await fill(scope,names,value);
+    }
+    return result;
+  }
+
+  function completionTaskForSku(sku) {
+    const matches=Object.values(readDraftTasks()).filter(task=>task?.sku===sku&&task?.completion?.sku===sku&&task.taskId);
+    if(matches.length!==1 || !Number.isFinite(matches[0].completion.capturedAt) ||
+      matches[0].completion.capturedAt>Date.now() || Date.now()-matches[0].completion.capturedAt>7*24*60*60*1000)return null;
+    return matches[0];
+  }
+
+  async function completeDraftFromButton(event) {
+    event?.preventDefault?.();
+    if(completeDraftFromButton.running)return;
+    completeDraftFromButton.running=true;
+    try{
+      const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
+      const url=new URL(tab?.url||'');
+      if(!tab?.id||url.origin!=='https://www.ebay.de'||!/^\/lstng\/?$/.test(url.pathname)||!url.searchParams.get('draftId')||url.searchParams.get('mode')!=='AddItem'){
+        setStatus('Öffne zuerst den vorhandenen eBay-Entwurf (nicht ein aktives Angebot).','warn');return;
+      }
+      const run=async args=>(await chrome.scripting.executeScript({target:{tabId:tab.id},func:completeOpenDraft,args:[args]}))?.[0]?.result;
+      const probe=await run({mode:'probe'});
+      if(!probe?.ok){setStatus(probe?.error||'Entwurf nicht eindeutig lesbar.','warn');return;}
+      const task=completionTaskForSku(probe.sku);
+      if(!task){setStatus('Keine eindeutigen aktuellen Ergänzungsdaten zu '+probe.sku+'. Amazon-Artikel erneut importieren, Designer prüfen und vorhandenen Entwurf mit ELYON abgleichen. Keinen neuen Entwurf erstellen.','warn');return;}
+      const location=task.completion.location;
+      const locationConfirmed=location?.country==='DE'&&!!location.city&&!!location.postalCode&&window.confirm('Ist '+location.postalCode+' '+location.city+' tatsächlich der Versandort dieses Artikels? Nur bei korrekter Herkunft bestätigen. Andere Felder werden auch bei Abbrechen ergänzt.');
+      const result=await run({mode:'fill',draftId:probe.draftId,completion:task.completion,locationConfirmed:Boolean(locationConfirmed)});
+      if(!result?.ok){setStatus(result?.error||'Formular konnte nicht eindeutig geprüft werden.','warn');return;}
+      setStatus('Entwurf '+result.sku+': '+result.filled.length+' Feld(er) ergänzt, '+result.existing.length+' bereits befüllt. '+(result.skipped.length?'Offen: '+result.skipped.join(' · ')+'. ':'')+'Bitte bei eBay kontrollieren und ggf. Dialog bestätigen. Kein Speichern- oder Veröffentlichen-Klick ausgelöst.','warn');
+    }catch(error){setStatus('Entwurfsergänzung nicht vollständig bestätigt: '+String(error?.message||'Unbekannter Fehler')+'. Bitte im geöffneten Entwurf prüfen; nichts erneut erstellen.','warn');}
+    finally{completeDraftFromButton.running=false;}
   }
 
   function openSellerHubDrafts(event) {
@@ -751,6 +1044,11 @@
   }
 
   function installDraftHandlers() {
+    const complete=document.getElementById('completeOpenEbayDraft');
+    if(complete && complete.dataset.sellerHubDraftHandler!=='1'){
+      complete.dataset.sellerHubDraftHandler='1';
+      complete.addEventListener('click',completeDraftFromButton);
+    }
     ['prepareDraftMain', 'prepareDraft', 'prepareDraftEbay'].forEach((id) => {
       const button = document.getElementById(id);
       if (button && button.dataset.sellerHubDraftHandler !== '1') {
