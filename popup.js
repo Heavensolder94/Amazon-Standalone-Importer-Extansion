@@ -400,7 +400,7 @@ async function runAutomaticListingDesigner(options = {}) {
     $('material').value = facts.material || '';
     $('modelNumber').value = facts.mpn || facts.model || '';
     $('manufacturerName').value = facts.manufacturer || '';
-    $('contentRightsConfirmed').checked = false;
+    // Preserve the user's current rights choice when rerunning the designer.
     mergeDesignerFactsIntoSpecifics();
     setDesignerStep('copy', 'ok', 'Titel, Beschreibung und erkannte Produktmerkmale vorbereitet');
 
@@ -464,7 +464,8 @@ function fill(product) {
   $('ebayCondition').value = '';
   $('ebayImageUrls').value = '';
   $('ebayItemSpecifics').value = product.brand ? JSON.stringify({ Marke: [product.brand] }, null, 2) : '';
-  $('contentRightsConfirmed').checked = false;
+  // User-requested default; this is not automated verification of rights.
+  $('contentRightsConfirmed').checked = true;
   $('fulfillmentModelConfirmed').checked = false;
   state.ebayDraft = null;
   const detailLines = Object.entries(product.details || {}).slice(0, 40).map(([key, value]) => `${key}: ${value}`);

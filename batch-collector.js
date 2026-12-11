@@ -617,8 +617,8 @@
     } catch {}
     const note = document.getElementById('deepseekAiNote');
     if (note && snapshot?.deepseekNote) note.textContent = snapshot.deepseekNote;
-    const rights = document.getElementById('contentRightsConfirmed');
-    if (rights) rights.checked = false;
+    // fill(item.product) initializes the user-requested rights default.
+    // Do not reset a manually changed checkbox when applying a snapshot.
     const fulfillment = document.getElementById('fulfillmentModelConfirmed');
     if (fulfillment) fulfillment.checked = false;
     try { if (typeof calc === 'function') calc(); } catch {}
