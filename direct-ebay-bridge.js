@@ -529,10 +529,6 @@
       forgetDraftTask(payload);
       return { retryAllowed: true, body };
     }
-    // Refresh completion details only for the existing, explicitly confirmed feed.
-    if (body.feedConfirmed === true && body.taskId === saved.taskId && body.sku === saved.sku && typeof draftCompletionSnapshot === 'function' && draftCompletionSnapshot(payload, saved.sku)) {
-      rememberDraftTask(payload, body);
-    }
     return { retryAllowed: false, body };
   }
 
@@ -747,6 +743,14 @@
     setStatus('Vorhandenen eBay-Feed-Task prüfen und mit ELYON synchronisieren …', 'warn');
     try {
       const session = await readSellerSession();
+      // The status endpoint does not independently establish the uploaded SKU.
+      // For a freshly prepared product, use the existing exact-SKU CSV recovery
+      // against the same saved task to hydrate or refresh completion data.
+      if (saved.sku === verifiedSku && typeof draftCompletionSnapshot === 'function' &&
+          draftCompletionSnapshot(recoveryPayload, verifiedSku)) {
+        await recoverSelectedTask(session, recoveryPayload, {taskId: saved.taskId, sku: saved.sku});
+        return;
+      }
       const result = await checkSavedTask(session, recoveryPayload, saved);
       if (!result) {
         setStatus('Der gespeicherte eBay-Task konnte nicht geprüft werden. Kein neuer eBay-Entwurf wurde angelegt.', 'warn');
@@ -768,15 +772,17 @@
     const visible = el => {
       if (!el?.isConnected || el.hidden || el.disabled || el.closest?.('[hidden],[aria-hidden="true"]')) return false;
       const style = getComputedStyle(el);
-      return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
+      return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0' &&
+        (typeof el.getClientRects !== 'function' || el.getClientRects().length > 0);
     };
     const controls = root => all(root,'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]),textarea,select,[role="combobox"],button[aria-haspopup="listbox"]')
       .filter(el => visible(el) && !el.readOnly && el.getAttribute?.('aria-disabled') !== 'true');
+    const labelNorm = value => norm(value).replace(/\s*(?:\*|\((?:erforderlich|required|pflichtfeld)\))\s*$/i,'').trim();
     const labels = el => [
       el.getAttribute?.('aria-label'), el.getAttribute?.('name'),
       ...Array.from(el.labels || [], label=>label.textContent),
       ...clean(el.getAttribute?.('aria-labelledby')).split(/\s+/).filter(Boolean).map(id=>document.getElementById(id)?.textContent)
-    ].filter(Boolean).map(norm);
+    ].filter(Boolean).map(labelNorm);
     const exact = (a,b) => norm(a) === norm(b);
     const draftId = () => {
       const url = new URL(location.href);
@@ -786,7 +792,9 @@
     };
     const sku = () => {
       const aliases = ['sku','custom label','custom label (sku)','custom label sku','benutzerdefinierte kennzeichnung','benutzerdefinierte kennzeichnung (sku)','benutzerdefiniertes etikett (sku)','artikelnummer (sku)','bestandseinheit (sku)'];
-      const fields = controls(document).filter(el => ['INPUT','TEXTAREA'].includes(el.tagName) && labels(el).some(label=>aliases.includes(label)));
+      // Read the explicit labelled identity even while an editor dialog hides
+      // the background form from accessibility. Never use titles/body text.
+      const fields = all(document,'input:not([type="hidden"]),textarea').filter(el => el.isConnected && ['INPUT','TEXTAREA'].includes(el.tagName) && el.getAttribute?.('type') !== 'hidden' && labels(el).some(label=>aliases.includes(label)));
       const values = fields.map(el=>String(el.value ?? ''));
       if (!values.length || values.some(v=>!/^AMZ-[A-Z0-9]{10}$/.test(v))) return '';
       return new Set(values).size === 1 ? values[0] : '';
@@ -799,13 +807,13 @@
     const stillCurrent = () => draftId() === id && sku() === pageSku;
     const result = {ok:true,sku:pageSku,draftId:id,filled:[],skipped:[],existing:[],savedOrPublished:false};
     const field = (root, names, predicate = ()=>true) => {
-      const keys = names.map(norm);
+      const keys = names.map(labelNorm);
       const pool = controls(root).filter(predicate);
       const direct = pool.filter(el => labels(el).some(label=>keys.includes(label)));
       if (direct.length) return direct.length === 1 ? direct[0] : null;
       // Seller Hub sometimes exposes an unlabelled input beside a section
       // heading. Only accept a unique control within a tightly scoped ancestor.
-      const headings = all(root,'label,legend,h2,h3,h4,h5,span,div,p').filter(el=>visible(el) && el.children.length === 0 && keys.includes(norm(el.textContent)));
+      const headings = all(root,'label,legend,h2,h3,h4,h5,span,div,p').filter(el=>visible(el) && el.children.length === 0 && keys.includes(labelNorm(el.textContent)));
       const found = new Set();
       for (const heading of headings) {
         let parent=heading.parentElement;
@@ -848,7 +856,7 @@
       if(el.tagName==='SELECT'){
         const matches=Array.from(el.options||[]).filter(opt=>!opt.disabled && clean(opt.value) && (exact(opt.value,wanted)||optionNorm(opt.textContent)===optionNorm(wanted)));
         if(matches.length===1 && setNative(el,matches[0].value)){result.filled.push(name);return;}
-      }else if(isCombo(el)){
+      }else if(isCombo(el) || (choiceOnly && el.tagName==='INPUT' && ['text',''].includes(clean(el.type)))){
         const before=new Set(all(document,'[role="option"]').filter(visible));
         if(safeListClick(el)){
           await new Promise(resolve=>setTimeout(resolve,220));
@@ -856,6 +864,7 @@
           const linked=listIds.map(x=>document.getElementById(x)).filter(Boolean);
           const options=all(document,'[role="option"]').filter(opt=>visible(opt) &&
             (linked.length?linked.some(list=>list.contains(opt)):!before.has(opt)));
+          if(options.some(opt=>opt.getAttribute?.('aria-selected')==='true' || opt.getAttribute?.('aria-checked')==='true')){result.existing.push(name);return;}
           const matches=options.filter(opt=>optionNorm(opt.textContent)===optionNorm(wanted));
           if(matches.length===1 && safeListClick(matches[0])){
             await new Promise(resolve=>setTimeout(resolve,220));
