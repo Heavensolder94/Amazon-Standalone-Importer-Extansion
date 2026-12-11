@@ -203,7 +203,7 @@ class FixtureSelect extends FixtureNode{
   get selectedOptions(){return this.options.filter(opt=>opt.value===this.value);}
 }
 function heading(name){const node=new FixtureNode('H2');node.textContent=name;node.innerText=name;return node;}
-function draftDom({url='https://www.ebay.de/lstng?draftId=5271096420302&mode=AddItem',sku='AMZ-B095T4X6Z3',category='1234',existingModel='',location=false,duplicateSku=false,missingReturn=false,manufacturer=false,customShipping=false,selectedShipping=false,skuHelp=false,ambiguousSkuScope=false,unlabelledSku=false}={}){
+function draftDom({url='https://www.ebay.de/lstng?draftId=5271096420302&mode=AddItem',sku='AMZ-B095T4X6Z3',category='1234',existingModel='',location=false,duplicateSku=false,missingReturn=false,manufacturer=false,customShipping=false,selectedShipping=false,skuHelp=false,ambiguousSkuScope=false,unlabelledSku=false,realControls=false}={}){
   const skuField=new FixtureInput(skuHelp||unlabelledSku?'':'SKU',sku);
   const helpButton=new FixtureNode('BUTTON','Hilfe-Tipp zu Feld Bestandseinheit (SKU)');
   const skuHeading=new FixtureNode('DIV').append(helpButton);
@@ -211,7 +211,8 @@ function draftDom({url='https://www.ebay.de/lstng?draftId=5271096420302&mode=Add
   const skuScope=new FixtureNode('DIV').append(skuHeading,skuField);
   if(ambiguousSkuScope)skuScope.append(new FixtureInput('','AMZ-B0BWND9WBR'));
   const toggle=new FixtureInput('Bestandseinheit (SKU)','on');toggle.type='checkbox';toggle.attrs.type='checkbox';
-  const categoryField=new FixtureInput('Kategorie-ID',category);
+  const categoryField=realControls?new FixtureNode('BUTTON','Trinkwassersprudler Artikelkategorie Erste Kategorie','',{name:'categoryId'}):new FixtureInput('Kategorie-ID',category);
+  if(realControls)categoryField.textContent='Trinkwassersprudler';
   const ship=customShipping?new FixtureInput(''):new FixtureSelect('Versandbedingungen','',[['s1','Fixture shipping (0 Angebote)']]);
   const shipOption=new FixtureNode('DIV','','',{role:'option'});
   shipOption.textContent='Fixture shipping (0 Angebote)';shipOption.hidden=true;
@@ -221,19 +222,27 @@ function draftDom({url='https://www.ebay.de/lstng?draftId=5271096420302&mode=Add
   const shipScope=new FixtureNode('DIV').append(heading('Versandbedingungen'),ship,shipList);
   const returns=new FixtureSelect('Rücknahmebedingungen','',missingReturn?[['r2','Other return']]:[['r1','Fixture returns']]);
   const payment=new FixtureSelect('Zahlungsbedingungen','p1',[['p1','Existing payment'],['p2','Fixture payment']]);
-  const model=new FixtureInput('Modell',existingModel);
+  const model=realControls?new FixtureNode('BUTTON','Modell','',{name:'attributes.Modell'}):new FixtureInput('Modell',existingModel);
+  const modelOption=new FixtureNode('LI');modelOption.textContent='SodaStream DUO';modelOption.hidden=true;
+  const modelSearch=new FixtureInput('Suchen oder eigene Angaben machen. Suchergebnisse werden unten angezeigt');modelSearch.hidden=true;
+  if(realControls){model.textContent=existingModel;model.click=()=>{model.clicked++;modelOption.hidden=false;modelSearch.hidden=false;};modelOption.click=()=>{modelOption.clicked++;model.textContent='SodaStream DUO';modelOption.hidden=true;modelSearch.hidden=true;};}
+  const modelScope=new FixtureNode('DIV').append(model,modelSearch,modelOption);
   const brand=new FixtureInput('Marke','SodaStream');
   const unrelatedModel=new FixtureInput('Modell','');
-  const aspectSection=new FixtureNode('SECTION').append(heading('Artikelmerkmale'),model,brand);
+  const aspectSection=new FixtureNode('SECTION').append(heading('Artikelmerkmale'),realControls?modelScope:model,brand);
   aspectSection.innerText='Artikelmerkmale Modell Marke';
   const save=new FixtureNode('BUTTON','Speichern');save.textContent='Speichern';
   const publish=new FixtureNode('BUTTON','Veröffentlichen');publish.textContent='Veröffentlichen';
   const body=new FixtureNode('BODY').append(skuHelp?skuScope:skuField,categoryField,customShipping?shipScope:ship,returns,payment,aspectSection,unrelatedModel,save,publish);
   if(skuHelp)body.append(toggle);
   if(duplicateSku)body.append(new FixtureInput('SKU','AMZ-B0BWND9WBR'));
-  const country=new FixtureSelect('Land','DE',[['DE','Deutschland']]);
-  const city=new FixtureInput('Ort'),postal=new FixtureInput('Postleitzahl');
-  if(location){const dialog=new FixtureNode('DIV','', '',{role:'dialog'}).append(heading('Artikelstandort'),country,city,postal);dialog.innerText='Artikelstandort';body.append(dialog);}
+  const country=realControls?new FixtureInput('','Deutschland'):new FixtureSelect('Land','DE',[['DE','Deutschland']]);
+  const city=new FixtureInput(realControls?'':'Ort'),postal=new FixtureInput(realControls?'':'Postleitzahl');
+  const dialogReturn=new FixtureInput('');
+  const returnOption=new FixtureNode('LI');returnOption.textContent='Fixture returns (0 Angebote)';returnOption.hidden=true;
+  dialogReturn.click=()=>{returnOption.hidden=false;};returnOption.click=()=>{returnOption.clicked++;dialogReturn.value='Fixture returns';returnOption.hidden=true;};
+  if(location){const row=(label,control,...extra)=>new FixtureNode('DIV').append(heading(label),control,...extra);
+    const dialog=new FixtureNode('DIV','', '',{role:'dialog'}).append(heading('Artikelstandort'),...(realControls?[heading('Ihre Einstellungen'),row('Land oder Region',country),row('PLZ',postal),row('Ort',city),row('Rücknahmebedingungen',dialogReturn,returnOption)]:[country,city,postal]));dialog.innerText='Ihre Einstellungen Artikelstandort Rücknahmebedingungen';body.append(dialog);}
   const contactName=new FixtureInput('Firmenname'),street=new FixtureInput('Straße und Hausnummer'),contactCity=new FixtureInput('Ort'),contactPost=new FixtureInput('Postleitzahl'),email=new FixtureInput('E-Mail');
   if(manufacturer){const dialog=new FixtureNode('FIELDSET').append(heading('Produkthersteller'),new FixtureSelect('Land','DE',[['DE','Deutschland']]),contactName,street,contactCity,contactPost,email);body.append(dialog);}
   const document={body,querySelectorAll:s=>body.querySelectorAll(s),getElementById:id=>id==='shipping-options'?shipList:null};
@@ -241,7 +250,7 @@ function draftDom({url='https://www.ebay.de/lstng?draftId=5271096420302&mode=Add
   vm.runInNewContext(source.slice(fillStart,fillEnd)+'\nthis.fill=completeOpenDraft;',ctx);
   const completion={sku:'AMZ-B095T4X6Z3',categoryId:'1234',categoryName:'Trinkwassersprudler',itemSpecifics:{Modell:['SodaStream DUO'],Marke:['Different brand'],Preis:['0.01']},policies:{fulfillment:{name:'Fixture shipping'},return:{name:'Fixture returns'},payment:{name:'Fixture payment'}},location:{city:'Fixture City',postalCode:'12345',country:'DE'},manufacturer:manufacturer?{companyName:'Fixture Manufacturer',addressLine1:'Fixture 1',city:'Fixture City',postalCode:'12345',country:'DE',email:'fixture@example.invalid'}:null};
   const run=options=>ctx.fill({mode:'fill',draftId:'5271096420302',completion,...options});
-  return {ctx,run,completion,ship,shipOption,returns,payment,model,brand,unrelatedModel,city,postal,save,publish,contactName,street,email};
+  return {ctx,run,completion,ship,shipOption,returns,payment,model,modelOption,brand,unrelatedModel,city,postal,dialogReturn,returnOption,save,publish,contactName,street,email};
 }
 test('exact open draft: existing options and scoped empty model are filled, existing values and unrelated fields stay unchanged',async()=>{
   const d=draftDom();
@@ -348,4 +357,27 @@ test('unlabelled AMZ-like value without field evidence, ambiguous SKU scope and 
     assert.equal((await d.ctx.fill({mode:'probe'})).ok,false);
     assert.equal(d.ship.value,'');
   }
+});
+
+
+test('observed eBay settings dialog: unlabeled Land oder Region, PLZ, Ort and scoped return choice',async()=>{
+  const d=draftDom({location:true,realControls:true});
+  const result=await d.run({locationConfirmed:true});
+  assert.equal(d.city.value,'Fixture City');
+  assert.equal(d.postal.value,'12345');
+  assert.equal(d.dialogReturn.value,'Fixture returns');
+  assert.equal(d.returnOption.clicked,1);
+  assert.equal(d.ship.value,'');
+  assert.equal(d.model.clicked,0);
+  assert.equal(d.save.clicked+d.publish.clicked,0);
+  assert.ok(result.skipped.some(s=>s.includes('Fertig')));
+});
+test('observed categoryId and attributes.Model button: match exact category and scoped selectable aspect',async()=>{
+  const d=draftDom({realControls:true});
+  await d.run();
+  assert.equal(d.model.textContent,'SodaStream DUO');
+  assert.equal(d.modelOption.clicked,1);
+  await d.run();
+  assert.equal(d.modelOption.clicked,1);
+  assert.equal(d.save.clicked+d.publish.clicked,0);
 });
