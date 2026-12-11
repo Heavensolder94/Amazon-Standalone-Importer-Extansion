@@ -203,8 +203,14 @@ class FixtureSelect extends FixtureNode{
   get selectedOptions(){return this.options.filter(opt=>opt.value===this.value);}
 }
 function heading(name){const node=new FixtureNode('H2');node.textContent=name;node.innerText=name;return node;}
-function draftDom({url='https://www.ebay.de/lstng?draftId=5271096420302&mode=AddItem',sku='AMZ-B095T4X6Z3',category='1234',existingModel='',location=false,duplicateSku=false,missingReturn=false,manufacturer=false,customShipping=false,selectedShipping=false}={}){
-  const skuField=new FixtureInput('SKU',sku);
+function draftDom({url='https://www.ebay.de/lstng?draftId=5271096420302&mode=AddItem',sku='AMZ-B095T4X6Z3',category='1234',existingModel='',location=false,duplicateSku=false,missingReturn=false,manufacturer=false,customShipping=false,selectedShipping=false,skuHelp=false,ambiguousSkuScope=false,unlabelledSku=false}={}){
+  const skuField=new FixtureInput(skuHelp||unlabelledSku?'':'SKU',sku);
+  const helpButton=new FixtureNode('BUTTON','Hilfe-Tipp zu Feld Bestandseinheit (SKU)');
+  const skuHeading=new FixtureNode('DIV').append(helpButton);
+  skuHeading.textContent='Bestandseinheit (SKU)';
+  const skuScope=new FixtureNode('DIV').append(skuHeading,skuField);
+  if(ambiguousSkuScope)skuScope.append(new FixtureInput('','AMZ-B0BWND9WBR'));
+  const toggle=new FixtureInput('Bestandseinheit (SKU)','on');toggle.type='checkbox';toggle.attrs.type='checkbox';
   const categoryField=new FixtureInput('Kategorie-ID',category);
   const ship=customShipping?new FixtureInput(''):new FixtureSelect('Versandbedingungen','',[['s1','Fixture shipping (0 Angebote)']]);
   const shipOption=new FixtureNode('DIV','','',{role:'option'});
@@ -222,7 +228,8 @@ function draftDom({url='https://www.ebay.de/lstng?draftId=5271096420302&mode=Add
   aspectSection.innerText='Artikelmerkmale Modell Marke';
   const save=new FixtureNode('BUTTON','Speichern');save.textContent='Speichern';
   const publish=new FixtureNode('BUTTON','Veröffentlichen');publish.textContent='Veröffentlichen';
-  const body=new FixtureNode('BODY').append(skuField,categoryField,customShipping?shipScope:ship,returns,payment,aspectSection,unrelatedModel,save,publish);
+  const body=new FixtureNode('BODY').append(skuHelp?skuScope:skuField,categoryField,customShipping?shipScope:ship,returns,payment,aspectSection,unrelatedModel,save,publish);
+  if(skuHelp)body.append(toggle);
   if(duplicateSku)body.append(new FixtureInput('SKU','AMZ-B0BWND9WBR'));
   const country=new FixtureSelect('Land','DE',[['DE','Deutschland']]);
   const city=new FixtureInput('Ort'),postal=new FixtureInput('Postleitzahl');
@@ -325,4 +332,20 @@ test('existing selected custom option is not replaced when its search input is b
   const result=await d.run();
   assert.equal(d.shipOption.clicked,0);
   assert.ok(result.existing.includes('Versandbedingungen'));
+});
+
+
+test('actual German eBay draft shape: unlabelled SKU input next to exact field help control, plus SKU visibility checkbox',async()=>{
+  const d=draftDom({skuHelp:true,sku:'AMZ-B0DZ745RCW',url:'https://www.ebay.de/lstng?draftId=5269659234100&mode=AddItem'});
+  const probe=await d.ctx.fill({mode:'probe'});
+  assert.equal(probe.ok,true);
+  assert.equal(probe.sku,'AMZ-B0DZ745RCW');
+  assert.equal(probe.draftId,'5269659234100');
+});
+test('unlabelled AMZ-like value without field evidence, ambiguous SKU scope and conflicting labelled SKU remain blocked',async()=>{
+  for(const options of [{unlabelledSku:true},{skuHelp:true,ambiguousSkuScope:true},{skuHelp:true,duplicateSku:true}]){
+    const d=draftDom(options);
+    assert.equal((await d.ctx.fill({mode:'probe'})).ok,false);
+    assert.equal(d.ship.value,'');
+  }
 });
