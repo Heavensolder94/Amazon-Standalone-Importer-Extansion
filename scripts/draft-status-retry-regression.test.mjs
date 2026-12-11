@@ -203,10 +203,16 @@ class FixtureSelect extends FixtureNode{
   get selectedOptions(){return this.options.filter(opt=>opt.value===this.value);}
 }
 function heading(name){const node=new FixtureNode('H2');node.textContent=name;node.innerText=name;return node;}
-function draftDom({url='https://www.ebay.de/lstng?draftId=5271096420302&mode=AddItem',sku='AMZ-B095T4X6Z3',category='1234',existingModel='',location=false,duplicateSku=false,missingReturn=false,manufacturer=false}={}){
+function draftDom({url='https://www.ebay.de/lstng?draftId=5271096420302&mode=AddItem',sku='AMZ-B095T4X6Z3',category='1234',existingModel='',location=false,duplicateSku=false,missingReturn=false,manufacturer=false,customShipping=false,selectedShipping=false}={}){
   const skuField=new FixtureInput('SKU',sku);
   const categoryField=new FixtureInput('Kategorie-ID',category);
-  const ship=new FixtureSelect('Versandbedingungen','',[['s1','Fixture shipping (0 Angebote)']]);
+  const ship=customShipping?new FixtureInput(''):new FixtureSelect('Versandbedingungen','',[['s1','Fixture shipping (0 Angebote)']]);
+  const shipOption=new FixtureNode('DIV','','',{role:'option'});
+  shipOption.textContent='Fixture shipping (0 Angebote)';shipOption.hidden=true;
+  if(selectedShipping)shipOption.attrs['aria-selected']='true';
+  if(customShipping){ship.attrs['aria-controls']='shipping-options';ship.click=()=>{ship.clicked++;shipOption.hidden=false;};shipOption.click=()=>{shipOption.clicked++;ship.value='Fixture shipping';shipOption.hidden=true;};}
+  const shipList=new FixtureNode('DIV').append(shipOption);
+  const shipScope=new FixtureNode('DIV').append(heading('Versandbedingungen'),ship,shipList);
   const returns=new FixtureSelect('Rücknahmebedingungen','',missingReturn?[['r2','Other return']]:[['r1','Fixture returns']]);
   const payment=new FixtureSelect('Zahlungsbedingungen','p1',[['p1','Existing payment'],['p2','Fixture payment']]);
   const model=new FixtureInput('Modell',existingModel);
@@ -216,19 +222,19 @@ function draftDom({url='https://www.ebay.de/lstng?draftId=5271096420302&mode=Add
   aspectSection.innerText='Artikelmerkmale Modell Marke';
   const save=new FixtureNode('BUTTON','Speichern');save.textContent='Speichern';
   const publish=new FixtureNode('BUTTON','Veröffentlichen');publish.textContent='Veröffentlichen';
-  const body=new FixtureNode('BODY').append(skuField,categoryField,ship,returns,payment,aspectSection,unrelatedModel,save,publish);
+  const body=new FixtureNode('BODY').append(skuField,categoryField,customShipping?shipScope:ship,returns,payment,aspectSection,unrelatedModel,save,publish);
   if(duplicateSku)body.append(new FixtureInput('SKU','AMZ-B0BWND9WBR'));
   const country=new FixtureSelect('Land','DE',[['DE','Deutschland']]);
   const city=new FixtureInput('Ort'),postal=new FixtureInput('Postleitzahl');
   if(location){const dialog=new FixtureNode('DIV','', '',{role:'dialog'}).append(heading('Artikelstandort'),country,city,postal);dialog.innerText='Artikelstandort';body.append(dialog);}
   const contactName=new FixtureInput('Firmenname'),street=new FixtureInput('Straße und Hausnummer'),contactCity=new FixtureInput('Ort'),contactPost=new FixtureInput('Postleitzahl'),email=new FixtureInput('E-Mail');
   if(manufacturer){const dialog=new FixtureNode('FIELDSET').append(heading('Produkthersteller'),new FixtureSelect('Land','DE',[['DE','Deutschland']]),contactName,street,contactCity,contactPost,email);body.append(dialog);}
-  const document={body,querySelectorAll:s=>body.querySelectorAll(s),getElementById:()=>null};
+  const document={body,querySelectorAll:s=>body.querySelectorAll(s),getElementById:id=>id==='shipping-options'?shipList:null};
   const ctx={document,location:{href:url},URL,Date,HTMLInputElement:FixtureInput,HTMLTextAreaElement:FixtureInput,HTMLSelectElement:FixtureSelect,Event:class{constructor(type){this.type=type;}},getComputedStyle:()=>({display:'block',visibility:'visible',opacity:'1'}),setTimeout:resolve=>resolve()};
   vm.runInNewContext(source.slice(fillStart,fillEnd)+'\nthis.fill=completeOpenDraft;',ctx);
   const completion={sku:'AMZ-B095T4X6Z3',categoryId:'1234',categoryName:'Trinkwassersprudler',itemSpecifics:{Modell:['SodaStream DUO'],Marke:['Different brand'],Preis:['0.01']},policies:{fulfillment:{name:'Fixture shipping'},return:{name:'Fixture returns'},payment:{name:'Fixture payment'}},location:{city:'Fixture City',postalCode:'12345',country:'DE'},manufacturer:manufacturer?{companyName:'Fixture Manufacturer',addressLine1:'Fixture 1',city:'Fixture City',postalCode:'12345',country:'DE',email:'fixture@example.invalid'}:null};
   const run=options=>ctx.fill({mode:'fill',draftId:'5271096420302',completion,...options});
-  return {ctx,run,completion,ship,returns,payment,model,brand,unrelatedModel,city,postal,save,publish,contactName,street,email};
+  return {ctx,run,completion,ship,shipOption,returns,payment,model,brand,unrelatedModel,city,postal,save,publish,contactName,street,email};
 }
 test('exact open draft: existing options and scoped empty model are filled, existing values and unrelated fields stay unchanged',async()=>{
   const d=draftDom();
@@ -301,4 +307,22 @@ test('completion button uses activeTab only; no new permissions, no creation or 
   assert.match(html,/id="completeOpenEbayDraft"/);
   assert.match(source.slice(fillEnd,buttonEnd),/chrome\.scripting\.executeScript/);
   assert.doesNotMatch(source.slice(fillStart,buttonEnd),/requestSellerAction|create-draft|publishOffer|form\.submit|requestSubmit|fetch\(/);
+});
+
+
+test('unlabelled shipping input with exact adjacent heading uses existing custom option and confirms the displayed value',async()=>{
+  const d=draftDom({customShipping:true});
+  const result=await d.run();
+  assert.equal(d.ship.value,'Fixture shipping');
+  assert.equal(d.shipOption.clicked,1);
+  assert.ok(result.filled.includes('Versandbedingungen'));
+  const repeat=await d.run();
+  assert.equal(repeat.filled.length,0);
+  assert.equal(d.shipOption.clicked,1);
+});
+test('existing selected custom option is not replaced when its search input is blank',async()=>{
+  const d=draftDom({customShipping:true,selectedShipping:true});
+  const result=await d.run();
+  assert.equal(d.shipOption.clicked,0);
+  assert.ok(result.existing.includes('Versandbedingungen'));
 });
