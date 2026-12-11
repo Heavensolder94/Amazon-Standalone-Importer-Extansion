@@ -775,8 +775,8 @@
       return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0' &&
         (typeof el.getClientRects !== 'function' || el.getClientRects().length > 0);
     };
-    const controls = root => all(root,'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]),textarea,select,[role="combobox"],button[aria-haspopup="listbox"]')
-      .filter(el => visible(el) && !el.readOnly && el.getAttribute?.('aria-disabled') !== 'true');
+    const controls = (root, allowReadOnly=false) => all(root,'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]),textarea,select,[role="combobox"],button[aria-haspopup="listbox"]')
+      .filter(el => visible(el) && (allowReadOnly||!el.readOnly) && el.getAttribute?.('aria-disabled') !== 'true');
     const labelNorm = value => norm(value).replace(/\s*(?:\*|\((?:erforderlich|required|pflichtfeld)\))\s*$/i,'').trim();
     const labels = el => [
       el.getAttribute?.('aria-label'), el.getAttribute?.('name'),
@@ -823,9 +823,9 @@
     if (request.mode !== 'fill' || !data || request.draftId !== id || data.sku !== pageSku) return {ok:false,error:'Entwurf oder SKU stimmt nicht überein. Nichts geändert.'};
     const stillCurrent = () => draftId() === id && sku() === pageSku;
     const result = {ok:true,sku:pageSku,draftId:id,filled:[],skipped:[],existing:[],savedOrPublished:false};
-    const field = (root, names, predicate = ()=>true) => {
+    const field = (root, names, predicate = ()=>true, allowReadOnly=false) => {
       const keys = names.map(labelNorm);
-      const pool = controls(root).filter(predicate);
+      const pool = controls(root,allowReadOnly).filter(predicate);
       const direct = pool.filter(el => labels(el).some(label=>keys.includes(label)));
       if (direct.length) return direct.length === 1 ? direct[0] : null;
       // Seller Hub sometimes exposes an unlabelled input beside a section
@@ -892,7 +892,7 @@
           const linked=listIds.map(x=>document.getElementById(x)).filter(Boolean);
           const scoped=choiceScope(el,root);
           const eligible=()=>optionNodes(document).filter(opt=>linked.length?linked.some(list=>list.contains(opt)):
-            scoped?scoped.contains(opt):!before.has(opt));
+            scoped?scoped.contains(opt):(!before.has(opt)&&opt.getAttribute?.('role')==='option'));
           let options=eligible();
           const selected=()=>options.some(opt=>opt.getAttribute?.('aria-selected')==='true' || opt.getAttribute?.('aria-checked')==='true');
           if(selected()){result.existing.push(name);return;}
@@ -991,7 +991,7 @@
       if(scopes.length===1){
         if(/ihre einstellungen/i.test(clean(scopes[0].innerText)))await fill(scopes[0],['Rücknahmebedingungen'],returnName,{choiceOnly:true});
         if(needsLocation){
-        const country=field(scopes[0],['Land','Land oder Region','Land/Region','Country','Country/Region']);
+        const country=field(scopes[0],['Land','Land oder Region','Land/Region','Country','Country/Region'],()=>true,true);
         const countryLabel=country?.tagName==='SELECT'?country.selectedOptions?.[0]?.textContent:country?.value||country?.getAttribute?.('aria-valuetext');
         if(['de','deutschland','germany'].includes(norm(countryLabel))){
           await fill(scopes[0],['Ort','Stadt','City'],data.location.city);
@@ -1012,7 +1012,7 @@
         all(el,'h2,h3,h4,legend').some(h=>visible(h)&&exact(h.textContent,heading)));
       if(scopes.length!==1){result.skipped.push(heading+': Kontaktformular zuerst öffnen');continue;}
       const scope=scopes[0];
-      const country=field(scope,['Land','Land/Region','Country']);
+      const country=field(scope,['Land','Land oder Region','Land/Region','Country'],()=>true,true);
       const countryLabel=country?.tagName==='SELECT'?country.selectedOptions?.[0]?.textContent:country?.value||country?.getAttribute?.('aria-valuetext');
       const matchesCountry=norm(countryLabel)===norm(contact.country)||(contact.country==='DE'&&['deutschland','germany'].includes(norm(countryLabel)));
       if(!matchesCountry){result.skipped.push(heading+': Land im Kontaktformular zuerst prüfen');continue;}
