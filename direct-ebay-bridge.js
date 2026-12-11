@@ -830,7 +830,7 @@
       if (direct.length) return direct.length === 1 ? direct[0] : null;
       // Seller Hub sometimes exposes an unlabelled input beside a section
       // heading. Only accept a unique control within a tightly scoped ancestor.
-      const headings = all(root,'label,legend,h2,h3,h4,h5,span,div,p').filter(el=>visible(el) && el.children.length === 0 && keys.includes(labelNorm(el.textContent)));
+      const headings = all(root,'label,legend,h2,h3,h4,h5,span,div,p').filter(el=>visible(el) && keys.includes(labelNorm(el.textContent)) && !controls(el).length);
       const found = new Set();
       for (const heading of headings) {
         let parent=heading.parentElement;
@@ -863,26 +863,53 @@
       if(!stillCurrent() || !visible(el) || /speichern|veröffentlichen|einstellen|publish|submit|save|löschen|delete/i.test(clean(el.getAttribute?.('aria-label') || el.textContent)))return false;
       el.click();return true;
     };
-    async function fill(root, names, value, {choiceOnly=false}={}) {
+    const choiceScope = (el, root) => {
+      let parent=el.parentElement;
+      for(let depth=0;parent && parent!==document.body && parent!==root && depth<5;depth++,parent=parent.parentElement){
+        const others=controls(parent).filter(control=>control!==el &&
+          control.getAttribute?.('aria-label')!=='Suchen oder eigene Angaben machen. Suchergebnisse werden unten angezeigt');
+        if(others.length)break;
+        if(all(parent,'[role="option"],[role="menuitemradio"],li').length)return parent;
+      }
+      return null;
+    };
+    const optionNodes = root => all(root,'[role="option"],[role="menuitemradio"],li').filter(visible);
+    async function fill(root, names, value, {choiceOnly=false, explicitControl=null}={}) {
       const name=names[0], wanted=clean(value);
       if(!wanted){result.skipped.push(name+': keine gespeicherten Daten');return;}
       if(!stillCurrent()){result.skipped.push(name+': Entwurf gewechselt');return;}
-      const el=field(root,names);
+      const el=explicitControl||field(root,names);
       if(!el){result.skipped.push(name+': Feld nicht eindeutig sichtbar');return;}
       if(currentValue(el)){result.existing.push(name);return;}
       if(el.tagName==='SELECT'){
         const matches=Array.from(el.options||[]).filter(opt=>!opt.disabled && clean(opt.value) && (exact(opt.value,wanted)||optionNorm(opt.textContent)===optionNorm(wanted)));
         if(matches.length===1 && setNative(el,matches[0].value)){result.filled.push(name);return;}
-      }else if(isCombo(el) || (choiceOnly && el.tagName==='INPUT' && ['text',''].includes(clean(el.type)))){
-        const before=new Set(all(document,'[role="option"]').filter(visible));
+      }else if(isCombo(el) || (choiceOnly && (el.tagName==='BUTTON'||(el.tagName==='INPUT' && ['text',''].includes(clean(el.type)))))){
+        const before=new Set(optionNodes(document));
         if(safeListClick(el)){
           await new Promise(resolve=>setTimeout(resolve,220));
           const listIds=clean(el.getAttribute('aria-controls')||el.getAttribute('aria-owns')).split(/\s+/).filter(Boolean);
           const linked=listIds.map(x=>document.getElementById(x)).filter(Boolean);
-          const options=all(document,'[role="option"]').filter(opt=>visible(opt) &&
-            (linked.length?linked.some(list=>list.contains(opt)):!before.has(opt)));
-          if(options.some(opt=>opt.getAttribute?.('aria-selected')==='true' || opt.getAttribute?.('aria-checked')==='true')){result.existing.push(name);return;}
-          const matches=options.filter(opt=>optionNorm(opt.textContent)===optionNorm(wanted));
+          const scoped=choiceScope(el,root);
+          const eligible=()=>optionNodes(document).filter(opt=>linked.length?linked.some(list=>list.contains(opt)):
+            scoped?scoped.contains(opt):!before.has(opt));
+          let options=eligible();
+          const selected=()=>options.some(opt=>opt.getAttribute?.('aria-selected')==='true' || opt.getAttribute?.('aria-checked')==='true');
+          if(selected()){result.existing.push(name);return;}
+          let matches=options.filter(opt=>optionNorm(opt.textContent)===optionNorm(wanted));
+          // The observed attributes.* chooser has a dedicated search field.
+          // Filter available values, never commit free text or press Enter.
+          if(!matches.length && explicitControl && scoped && clean(el.getAttribute?.('name')).startsWith('attributes.')){
+            const searches=controls(scoped).filter(node=>node.tagName==='INPUT' &&
+              node.getAttribute?.('aria-label')==='Suchen oder eigene Angaben machen. Suchergebnisse werden unten angezeigt');
+            if(searches.length===1 && !currentValue(searches[0]) && stillCurrent()){
+              setNative(searches[0],wanted);
+              await new Promise(resolve=>setTimeout(resolve,300));
+              options=eligible();
+              if(selected()){result.existing.push(name);return;}
+              matches=options.filter(opt=>optionNorm(opt.textContent)===optionNorm(wanted));
+            }
+          }
           if(matches.length===1 && safeListClick(matches[0])){
             await new Promise(resolve=>setTimeout(resolve,220));
             const displayed=el.value||el.getAttribute?.('aria-valuetext')||el.getAttribute?.('data-value')||el.textContent;
@@ -899,6 +926,8 @@
       const expected=clean(data.categoryName).split(/\s*[>›]\s*/).at(-1);
       const categoryIdField=field(document,['Kategorie-ID','Category ID']);
       if(categoryIdField && clean(categoryIdField.value)) return clean(categoryIdField.value)===clean(data.categoryId);
+      const buttons=all(document,'button').filter(el=>visible(el)&&el.getAttribute?.('name')==='categoryId');
+      if(buttons.length)return buttons.length===1 && !!expected && exact(buttons[0].textContent,expected);
       const keys=['kategorie','artikelkategorie','category','item category'];
       const heads=all(document,'h2,h3,h4,h5,legend,label,span,div').filter(el=>visible(el)&&!el.children.length&&keys.includes(norm(el.textContent)));
       if(!expected)return false;
@@ -914,7 +943,12 @@
     };
     // These controls are only selected from exact existing options, never
     // created and never overwritten. No policy names are invented.
-    for(const [label,key] of [['Versandbedingungen','fulfillment'],['Rücknahmebedingungen','return'],['Zahlungsbedingungen','payment']]){
+    const findLocation = ()=>all(document,'[role="dialog"],dialog').filter(el=>visible(el)&&/artikelstandort|item location/i.test(clean(el.innerText)));
+    const settingsOpen=findLocation();
+    const settingsDialog=settingsOpen.length===1 && /ihre einstellungen/i.test(clean(settingsOpen[0].innerText)) ? settingsOpen[0] : null;
+    // The modal hides the main editor. Do not target controls behind it.
+    if(!settingsDialog){
+    for(const [label,key] of [['Versandbedingungen','fulfillment'],['Zahlungsbedingungen','payment']]){
       await fill(document,[label],data.policies?.[key]?.name,{choiceOnly:true});
     }
     const aspectScopes=new Set();
@@ -926,33 +960,50 @@
         }
       }
     }
-    if(categoryMatches()&&aspectScopes.size===1){
-      const aspectScope=[...aspectScopes][0];
+    const namedAspects=all(document,'button').filter(el=>visible(el)&&clean(el.getAttribute?.('name')).startsWith('attributes.'));
+    if(categoryMatches()&&(namedAspects.length||aspectScopes.size===1)){
+      const aspectScope=[...aspectScopes][0]||document;
       for(const [name,values] of Object.entries(data.itemSpecifics||{})){
         if(!Array.isArray(values)||values.length!==1){result.skipped.push(name+': Mehrfachwert manuell prüfen');continue;}
         // Do not treat policy, identity, price or action controls as aspects.
         if(/sku|preis|price|versand|rücknahme|zahlung|standort|postleitzahl|speichern|veröffentlichen|einstellen|beschreibung|titel|kategorie/i.test(name)){continue;}
-        await fill(aspectScope,[name],values[0]);
+        const exactButtons=namedAspects.filter(el=>el.getAttribute('name')==='attributes.'+name && labels(el).includes(labelNorm(name)));
+        if(namedAspects.length){
+          if(exactButtons.length!==1){result.skipped.push(name+': Merkmalsfeld nicht eindeutig sichtbar');continue;}
+          await fill(aspectScope,[name],values[0],{choiceOnly:true,explicitControl:exactButtons[0]});
+        }else await fill(aspectScope,[name],values[0]);
       }
     }else result.skipped.push('Artikelmerkmale: Kategorie oder Merkmalsbereich nicht eindeutig bestätigt');
-    // Location is never inferred from the seller account. Only a separate
-    // user confirmation for this exact open draft permits prefill.
-    if(request.locationConfirmed===true && data.location?.city && data.location?.postalCode && data.location?.country==='DE'){
-      const findLocation = ()=>all(document,'[role="dialog"],dialog').filter(el=>visible(el)&&/artikelstandort|item location/i.test(clean(el.innerText)));
-      let scopes=findLocation();
+    }
+    // Return policy and dispatch location live in the same settings dialog.
+    // Leave "Fertig" to the seller; never apply or close the modal ourselves.
+    const needsLocation=request.locationConfirmed===true && data.location?.city && data.location?.postalCode && data.location?.country==='DE';
+    let scopes=findLocation();
+    const returnName=data.policies?.return?.name;
+    if(!settingsDialog && !scopes.length && field(document,['Rücknahmebedingungen'])){
+      await fill(document,['Rücknahmebedingungen'],returnName,{choiceOnly:true});
+    }
+    if(needsLocation || settingsDialog || (returnName && !field(document,['Rücknahmebedingungen']))){
       if(!scopes.length){
         const edits=all(document,'button').filter(el=>visible(el)&&exact(el.getAttribute('aria-label'),'Ihre Einstellungen - bearbeiten'));
         if(edits.length===1&&safeListClick(edits[0])){await new Promise(resolve=>setTimeout(resolve,250));scopes=findLocation();}
       }
       if(scopes.length===1){
-        const country=field(scopes[0],['Land','Land/Region','Country','Country/Region']);
+        if(/ihre einstellungen/i.test(clean(scopes[0].innerText)))await fill(scopes[0],['Rücknahmebedingungen'],returnName,{choiceOnly:true});
+        if(needsLocation){
+        const country=field(scopes[0],['Land','Land oder Region','Land/Region','Country','Country/Region']);
         const countryLabel=country?.tagName==='SELECT'?country.selectedOptions?.[0]?.textContent:country?.value||country?.getAttribute?.('aria-valuetext');
         if(['de','deutschland','germany'].includes(norm(countryLabel))){
           await fill(scopes[0],['Ort','Stadt','City'],data.location.city);
           await fill(scopes[0],['Postleitzahl','PLZ','Postal code'],data.location.postalCode);
         }else result.skipped.push('Artikelstandort: Land nicht eindeutig Deutschland');
-      }else result.skipped.push('Artikelstandort: Einstellungsdialog nicht eindeutig sichtbar');
-    }else result.skipped.push('Artikelstandort: tatsächlichen Versandort bestätigen');
+        }else result.skipped.push('Artikelstandort: tatsächlichen Versandort bestätigen');
+        if(/ihre einstellungen/i.test(clean(scopes[0].innerText))){
+          result.skipped.push('Einstellungen: Angaben prüfen und bei eBay Fertig klicken; danach Hauptformular bei Bedarf erneut ergänzen');
+          return result;
+        }
+      }else result.skipped.push('Artikelstandort/Rücknahme: Einstellungsdialog nicht eindeutig sichtbar');
+    }else if(!needsLocation)result.skipped.push('Artikelstandort: tatsächlichen Versandort bestätigen');
     // GPSR contacts are only eligible when complete and the correct form is
     // already open. Never create contact records or click their save buttons.
     for(const [heading,contact] of [['Produkthersteller',data.manufacturer],['Verantwortliche Person',data.responsiblePerson]]){
