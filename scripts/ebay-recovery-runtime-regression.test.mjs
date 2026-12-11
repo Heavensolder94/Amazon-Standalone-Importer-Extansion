@@ -190,3 +190,18 @@ test("recovery URL parser accepts dp, gp/product, gp/aw/d and rejects non-Amazon
   assert.match(invalidUrl.error, /Keine gültige Amazon-ASIN/);
   assert.equal(ctx.resolveRecoverySku({ sku: "AMZ-B0BWND9WBR" }).sku, "AMZ-B0BWND9WBR");
 });
+
+
+test("existing historical task with a freshly prepared product uses exact uploaded-SKU recovery to restore non-CSV data", async () => {
+  const saved={taskId:"existing-task-dreamzie",sku:"AMZ-B0BWND9WBR"};
+  const {ctx,requests,payload}=setup({saved,payloadOverrides:{categoryId:"1234",itemSpecifics:{Modell:["Fixture model"]}}});
+  const recovered=[];
+  ctx.draftCompletionSnapshot=(item,sku)=>item.categoryId==="1234" && item.sku===sku ? {sku} : null;
+  ctx.recoverSelectedTask=async(_session,item,candidate)=>recovered.push({item,candidate});
+  await ctx.runRecovery();
+  assert.equal(requests.length,0);
+  assert.equal(recovered.length,1);
+  assert.equal(recovered[0].candidate.taskId,saved.taskId);
+  assert.equal(recovered[0].candidate.sku,saved.sku);
+  assert.equal(recovered[0].item.itemSpecifics.Modell[0],payload.itemSpecifics.Modell[0]);
+});
