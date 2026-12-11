@@ -507,6 +507,10 @@
       return;
     }
 
+    if (createSellerHubDraftFromButton.running) {
+      setStatus('Ein eBay-Entwurf wird bereits verarbeitet. Es wurde kein weiterer Auftrag gesendet.', 'warn');
+      return;
+    }
     const payload = { ...built.data };
     delete payload.offerId;
     const categoryId = String(payload.categoryId || '').trim();
@@ -515,8 +519,22 @@
       return;
     }
 
-    setStatus('eBay-Entwurf wird an Seller Hub übergeben …', 'warn');
+    // Reuse the same local gate as the original draft button. A bridge must
+    // not silently bypass required attributes or the explicit rights check.
+    let validationError;
     try {
+      validationError = typeof validateDraftInput === 'function'
+        ? validateDraftInput(payload) : 'Entwurfsprüfung nicht verfügbar. Extension bitte neu laden.';
+    } catch (error) {
+      validationError = error?.message || 'Entwurfsprüfung fehlgeschlagen.';
+    }
+    if (validationError) {
+      setStatus(validationError, 'err');
+      return;
+    }
+    createSellerHubDraftFromButton.running = true;
+    try {
+      setStatus('eBay-Entwurf wird an Seller Hub übergeben …', 'warn');
       const session = await readSellerSession();
       const saved = savedDraftTask(payload);
       if (saved?.taskId) {
@@ -546,6 +564,8 @@
       }
     } catch (error) {
       setStatus(`eBay-Entwurf konnte nicht erstellt werden. ${error?.message || ''}`.trim(), 'err');
+    } finally {
+      createSellerHubDraftFromButton.running = false;
     }
   }
 
