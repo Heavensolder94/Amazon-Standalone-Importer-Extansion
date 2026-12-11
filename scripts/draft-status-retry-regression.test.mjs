@@ -157,3 +157,148 @@ test('new task never inherits a different task completion snapshot',()=>{
   assert.equal(record().taskId,'other-task');
   assert.equal(record().completion,undefined);
 });
+
+
+// Execute the same function Chrome injects into a draft tab. These are
+// controlled DOM fixtures, not a live Seller Hub mutation.
+const fillStart=source.indexOf('  async function completeOpenDraft(');
+const fillEnd=source.indexOf('  function completionTaskForSku(',fillStart);
+const buttonEnd=source.indexOf('  function openSellerHubDrafts(',fillEnd);
+assert.ok(fillStart>=0 && fillEnd>fillStart && buttonEnd>fillEnd);
+class FixtureNode {
+  constructor(tag, label='', value='', attrs={}) {
+    this.tagName=tag;this.textContent='';this.innerText='';
+    this.isConnected=true;this.children=[];this.parentElement=null;
+    this.labels=[];this.attrs={...attrs,...(label?{'aria-label':label}:{})};
+    this._value=value;this.events=[];this.clicked=0;
+    this.type='text';
+  }
+  get value(){return this._value;}
+  set value(v){this._value=String(v);}
+  getAttribute(k){return this.attrs[k]??null;}
+  closest(){return null;}
+  append(...children){for(const node of children){node.parentElement=this;this.children.push(node);}return this;}
+  contains(node){return this===node||this.children.some(child=>child.contains(node));}
+  dispatchEvent(event){this.events.push(event.type);}
+  click(){this.clicked++;}
+  querySelectorAll(selector){
+    const descendants=this.children.flatMap(n=>[n,...n.querySelectorAll('*')]);
+    if(selector==='*')return descendants;
+    if(selector.startsWith('input:not'))return descendants.filter(n=>['INPUT','SELECT','TEXTAREA'].includes(n.tagName)||n.attrs.role==='combobox'||n.attrs['aria-haspopup']==='listbox');
+    return descendants.filter(n=>selector.split(',').some(s=>{
+      s=s.trim();if(s.startsWith('['))return s==='[role="dialog"]'?n.attrs.role==='dialog':s==='[role="option"]'?n.attrs.role==='option':false;
+      return n.tagName===s.toUpperCase();
+    }));
+  }
+}
+class FixtureInput extends FixtureNode {
+  constructor(label,value=''){super('INPUT',label,value);}
+  get value(){return this._value;}
+  set value(v){this._value=String(v);}
+}
+class FixtureSelect extends FixtureNode{
+  constructor(label,value='',options=[]){super('SELECT',label,value);this.options=options.map(([value,textContent])=>({value,textContent}));}
+  get value(){return this._value;}
+  set value(v){this._value=String(v);}
+  get selectedOptions(){return this.options.filter(opt=>opt.value===this.value);}
+}
+function heading(name){const node=new FixtureNode('H2');node.textContent=name;node.innerText=name;return node;}
+function draftDom({url='https://www.ebay.de/lstng?draftId=5271096420302&mode=AddItem',sku='AMZ-B095T4X6Z3',category='1234',existingModel='',location=false,duplicateSku=false,missingReturn=false,manufacturer=false}={}){
+  const skuField=new FixtureInput('SKU',sku);
+  const categoryField=new FixtureInput('Kategorie-ID',category);
+  const ship=new FixtureSelect('Versandbedingungen','',[['s1','Fixture shipping (0 Angebote)']]);
+  const returns=new FixtureSelect('Rücknahmebedingungen','',missingReturn?[['r2','Other return']]:[['r1','Fixture returns']]);
+  const payment=new FixtureSelect('Zahlungsbedingungen','p1',[['p1','Existing payment'],['p2','Fixture payment']]);
+  const model=new FixtureInput('Modell',existingModel);
+  const brand=new FixtureInput('Marke','SodaStream');
+  const unrelatedModel=new FixtureInput('Modell','');
+  const aspectSection=new FixtureNode('SECTION').append(heading('Artikelmerkmale'),model,brand);
+  aspectSection.innerText='Artikelmerkmale Modell Marke';
+  const save=new FixtureNode('BUTTON','Speichern');save.textContent='Speichern';
+  const publish=new FixtureNode('BUTTON','Veröffentlichen');publish.textContent='Veröffentlichen';
+  const body=new FixtureNode('BODY').append(skuField,categoryField,ship,returns,payment,aspectSection,unrelatedModel,save,publish);
+  if(duplicateSku)body.append(new FixtureInput('SKU','AMZ-B0BWND9WBR'));
+  const country=new FixtureSelect('Land','DE',[['DE','Deutschland']]);
+  const city=new FixtureInput('Ort'),postal=new FixtureInput('Postleitzahl');
+  if(location){const dialog=new FixtureNode('DIV','', '',{role:'dialog'}).append(heading('Artikelstandort'),country,city,postal);dialog.innerText='Artikelstandort';body.append(dialog);}
+  const contactName=new FixtureInput('Firmenname'),street=new FixtureInput('Straße und Hausnummer'),contactCity=new FixtureInput('Ort'),contactPost=new FixtureInput('Postleitzahl'),email=new FixtureInput('E-Mail');
+  if(manufacturer){const dialog=new FixtureNode('FIELDSET').append(heading('Produkthersteller'),new FixtureSelect('Land','DE',[['DE','Deutschland']]),contactName,street,contactCity,contactPost,email);body.append(dialog);}
+  const document={body,querySelectorAll:s=>body.querySelectorAll(s),getElementById:()=>null};
+  const ctx={document,location:{href:url},URL,Date,HTMLInputElement:FixtureInput,HTMLTextAreaElement:FixtureInput,HTMLSelectElement:FixtureSelect,Event:class{constructor(type){this.type=type;}},getComputedStyle:()=>({display:'block',visibility:'visible',opacity:'1'}),setTimeout:resolve=>resolve()};
+  vm.runInNewContext(source.slice(fillStart,fillEnd)+'\nthis.fill=completeOpenDraft;',ctx);
+  const completion={sku:'AMZ-B095T4X6Z3',categoryId:'1234',categoryName:'Trinkwassersprudler',itemSpecifics:{Modell:['SodaStream DUO'],Marke:['Different brand'],Preis:['0.01']},policies:{fulfillment:{name:'Fixture shipping'},return:{name:'Fixture returns'},payment:{name:'Fixture payment'}},location:{city:'Fixture City',postalCode:'12345',country:'DE'},manufacturer:manufacturer?{companyName:'Fixture Manufacturer',addressLine1:'Fixture 1',city:'Fixture City',postalCode:'12345',country:'DE',email:'fixture@example.invalid'}:null};
+  const run=options=>ctx.fill({mode:'fill',draftId:'5271096420302',completion,...options});
+  return {ctx,run,completion,ship,returns,payment,model,brand,unrelatedModel,city,postal,save,publish,contactName,street,email};
+}
+test('exact open draft: existing options and scoped empty model are filled, existing values and unrelated fields stay unchanged',async()=>{
+  const d=draftDom();
+  const probe=await d.ctx.fill({mode:'probe'});
+  assert.equal(probe.sku,d.completion.sku);
+  const result=await d.run();
+  assert.equal(result.ok,true);
+  assert.equal(d.ship.value,'s1');
+  assert.equal(d.returns.value,'r1');
+  assert.equal(d.payment.value,'p1');
+  assert.equal(d.model.value,'SodaStream DUO');
+  assert.equal(d.brand.value,'SodaStream');
+  assert.equal(d.unrelatedModel.value,'');
+  assert.equal(d.save.clicked+d.publish.clicked,0);
+  assert.equal(result.savedOrPublished,false);
+  const repeat=await d.run();
+  assert.equal(repeat.filled.length,0);
+});
+test('wrong SKU, changed draft, active listing or ambiguous identity fail before any change',async()=>{
+  for(const options of [{sku:'AMZ-B0BWND9WBR'},{duplicateSku:true},{url:'https://www.ebay.de/lstng?itemId=5271096420302&mode=ReviseItem'}]){
+    const d=draftDom(options);
+    assert.equal((await d.run()).ok,false);
+    assert.equal(d.ship.value,'');assert.equal(d.model.value,'');
+  }
+  const d=draftDom();
+  assert.equal((await d.run({draftId:'99999999999'})).ok,false);
+  assert.equal(d.model.value,'');
+});
+test('wrong category, missing policy option and existing model never guessed or overwritten',async()=>{
+  const d=draftDom({category:'9999',missingReturn:true,existingModel:'Existing model'});
+  const result=await d.run();
+  assert.equal(d.model.value,'Existing model');
+  assert.equal(d.returns.value,'');
+  assert.ok(result.skipped.some(s=>s.includes('Kategorie')));
+  assert.equal(d.save.clicked+d.publish.clicked,0);
+});
+test('dispatch location only filled after explicit confirmation in exact location dialog',async()=>{
+  const d=draftDom({location:true});
+  await d.run({locationConfirmed:false});
+  assert.equal(d.city.value,'');assert.equal(d.postal.value,'');
+  await d.run({locationConfirmed:true});
+  assert.equal(d.city.value,'Fixture City');assert.equal(d.postal.value,'12345');
+  assert.equal(d.save.clicked+d.publish.clicked,0);
+});
+test('complete GPSR evidence only populates the opened matching contact form',async()=>{
+  const d=draftDom({manufacturer:true});
+  await d.run();
+  assert.equal(d.contactName.value,'Fixture Manufacturer');
+  assert.equal(d.street.value,'Fixture 1');
+  assert.equal(d.email.value,'fixture@example.invalid');
+  assert.equal(d.save.clicked+d.publish.clicked,0);
+});
+test('completion lookup rejects ambiguous records, stale snapshots and foreign SKU',()=>{
+  const task={sku:'AMZ-B095T4X6Z3',taskId:'fixture',completion:{sku:'AMZ-B095T4X6Z3',capturedAt:Date.now()}};
+  let tasks={a:task};
+  const ctx={Date,readDraftTasks:()=>tasks};
+  vm.runInNewContext(source.slice(fillEnd,source.indexOf('  async function completeDraftFromButton(',fillEnd))+'\nthis.lookup=completionTaskForSku;',ctx);
+  assert.equal(ctx.lookup(task.sku).taskId,'fixture');
+  assert.equal(ctx.lookup('AMZ-B0BWND9WBR'),null);
+  tasks={a:task,b:{...task,taskId:'other'}};
+  assert.equal(ctx.lookup(task.sku),null);
+  tasks={a:{...task,completion:{...task.completion,capturedAt:Date.now()-8*24*60*60*1000}}};
+  assert.equal(ctx.lookup(task.sku),null);
+});
+test('completion button uses activeTab only; no new permissions, no creation or publishing action',async()=>{
+  const manifest=JSON.parse(await readFile(new URL('../manifest.json',import.meta.url),'utf8'));
+  const html=await readFile(new URL('../popup.html',import.meta.url),'utf8');
+  assert.deepEqual(manifest.permissions,['activeTab','cookies','scripting','tabs']);
+  assert.ok(!manifest.host_permissions.some(s=>s.includes('ebay.')));
+  assert.match(html,/id="completeOpenEbayDraft"/);
+  assert.match(source.slice(fillEnd,buttonEnd),/chrome\.scripting\.executeScript/);
+  assert.doesNotMatch(source.slice(fillStart,buttonEnd),/requestSellerAction|create-draft|publishOffer|form\.submit|requestSubmit|fetch\(/);
+});
