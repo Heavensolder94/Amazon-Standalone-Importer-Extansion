@@ -38,3 +38,20 @@ test('popup loads toast suppression before collector and batch-capable version i
   const atLeastBatchVersion = major > 1 || (major === 1 && (minor > 2 || (minor === 2 && patch >= 14)));
   assert.ok(atLeastBatchVersion, `expected extension version >= 1.2.14, got ${manifest.version}`);
 });
+
+
+test('rights default is checked for each newly loaded product without bypassing validation or fulfillment confirmation', async () => {
+  const popup = await readFile(new URL('../popup.js', import.meta.url), 'utf8');
+  const html = await readFile(new URL('../popup.html', import.meta.url), 'utf8');
+  const fill = popup.slice(popup.indexOf('function fill(product)'), popup.indexOf("const detailLines", popup.indexOf('function fill(product)')));
+  assert.match(html, /id="contentRightsConfirmed" type="checkbox" checked/);
+  assert.match(fill, /contentRightsConfirmed'\)\.checked = true/);
+  assert.match(fill, /fulfillmentModelConfirmed'\)\.checked = false/);
+  const designer = popup.slice(popup.indexOf('async function runAutomaticListingDesigner'), popup.indexOf('function fill(product)'));
+  assert.doesNotMatch(designer, /contentRightsConfirmed'\)\.checked\s*=/);
+  const snapshot = collector.slice(collector.indexOf('function applySnapshot'), collector.indexOf('function loadPreparedItem'));
+  assert.doesNotMatch(snapshot, /rights\.checked\s*=|contentRightsConfirmed'\)\.checked\s*=/);
+  assert.match(snapshot, /fulfillment\.checked = false/);
+  assert.match(popup, /if \(!\$\('contentRightsConfirmed'\)\.checked\)/);
+  assert.match(popup, /if \(!\$\('fulfillmentModelConfirmed'\)\?\.checked\)/);
+});
