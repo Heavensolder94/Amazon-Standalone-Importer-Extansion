@@ -109,7 +109,7 @@
   function draftCompletionSnapshot(payload, sku) {
     const asin = recoveryAsin(sku);
     const categoryId = String(payload?.categoryId || '').trim();
-    if (!asin || recoveryAsin(payload?.sourceProductId) !== asin ||
+    if (!asin || typeof state !== 'object' || recoveryAsin(state?.product?.asin) !== asin || state.designerRunning || recoveryAsin(payload?.sourceProductId) !== asin ||
         recoveryAsin(payload?.sku) !== asin || !/^\d{2,12}$/.test(categoryId)) return null;
     const clean = (value, max = 180) => String(value ?? '').trim().slice(0, max);
     const setup = typeof state === 'object' && state ? state.ebaySetup || {} : {};
@@ -136,7 +136,7 @@
         /^[A-Z]{2}$/.test(entry.country || '') && (entry.email || entry.phone || entry.contactUrl) ? entry : null;
     };
     return {
-      sku, categoryId, categoryName: clean(payload.categoryName),
+      sku, categoryId, categoryName: clean(payload.categoryName), capturedAt: Date.now(),
       itemSpecifics,
       manufacturer: completionContact(payload.manufacturer),
       responsiblePerson: completionContact(payload.responsiblePerson),
@@ -162,8 +162,8 @@
     if (new Set(identities).size > 1) return;
     const tasks = readDraftTasks();
     const previous = tasks[key];
-    const completion = previous?.taskId === taskId && previous?.sku === sku && previous.completion?.sku === sku
-      ? previous.completion : draftCompletionSnapshot(payload, sku);
+    const completion = draftCompletionSnapshot(payload, sku) || (previous?.taskId === taskId && previous?.sku === sku && previous.completion?.sku === sku
+      ? previous.completion : null);
     tasks[key] = {
       taskId,
       sku,
@@ -529,6 +529,10 @@
       forgetDraftTask(payload);
       return { retryAllowed: true, body };
     }
+    // Refresh completion details only for the existing, explicitly confirmed feed.
+    if (body.feedConfirmed === true && body.taskId === saved.taskId && body.sku === saved.sku && typeof draftCompletionSnapshot === 'function' && draftCompletionSnapshot(payload, saved.sku)) {
+      rememberDraftTask(payload, body);
+    }
     return { retryAllowed: false, body };
   }
 
@@ -692,7 +696,7 @@
     }
     const verifiedSku = chosen ? String(chosen.sku).toUpperCase() : identity.sku;
     const originalSource = recoveryAsin(payload.sourceProductId);
-    const recoveryPayload = chosen ? {
+    const recoveryPayload = chosen && (identity.error || originalSource !== verifiedSku.slice(4)) ? {
       sku: verifiedSku,
       sourceProductId: 'amazon:' + verifiedSku.slice(4),
       environment: 'production',
@@ -828,7 +832,7 @@
       setter.call(el,value);
       el.dispatchEvent(new Event('input',{bubbles:true}));
       el.dispatchEvent(new Event('change',{bubbles:true}));
-      return true;
+      return stillCurrent() && visible(el) && clean(el.value)===clean(value);
     };
     const safeListClick = el => {
       if(!stillCurrent() || !visible(el) || /speichern|veröffentlichen|einstellen|publish|submit|save|löschen|delete/i.test(clean(el.getAttribute?.('aria-label') || el.textContent)))return false;
@@ -853,7 +857,12 @@
           const options=all(document,'[role="option"]').filter(opt=>visible(opt) &&
             (linked.length?linked.some(list=>list.contains(opt)):!before.has(opt)));
           const matches=options.filter(opt=>optionNorm(opt.textContent)===optionNorm(wanted));
-          if(matches.length===1 && safeListClick(matches[0])){result.filled.push(name);return;}
+          if(matches.length===1 && safeListClick(matches[0])){
+            await new Promise(resolve=>setTimeout(resolve,220));
+            const displayed=el.value||el.getAttribute?.('aria-valuetext')||el.getAttribute?.('data-value')||el.textContent;
+            if(stillCurrent() && optionNorm(displayed)===optionNorm(wanted)){result.filled.push(name);return;}
+            result.skipped.push(name+': Auswahl ausgelöst, Übernahme im Formular nicht bestätigt');return;
+          }
         }
       }else if(!choiceOnly && ['INPUT','TEXTAREA'].includes(el.tagName) &&
         (el.tagName==='TEXTAREA'||['text','email','tel','url',''].includes(clean(el.type))) &&
@@ -882,14 +891,24 @@
     for(const [label,key] of [['Versandbedingungen','fulfillment'],['Rücknahmebedingungen','return'],['Zahlungsbedingungen','payment']]){
       await fill(document,[label],data.policies?.[key]?.name,{choiceOnly:true});
     }
-    if(categoryMatches()){
+    const aspectScopes=new Set();
+    for(const heading of all(document,'h2,h3,h4,h5,legend,span,div').filter(el=>visible(el)&&!el.children.length&&['artikelmerkmale','item specifics'].includes(norm(el.textContent)))){
+      let parent=heading.parentElement;
+      for(let depth=0;parent&&parent!==document.body&&depth<5;depth++,parent=parent.parentElement){
+        if(controls(parent).length && !/versandbedingungen|zahlungsbedingungen|artikelstandort|listing-beschreibung/i.test(clean(parent.innerText))){
+          aspectScopes.add(parent);break;
+        }
+      }
+    }
+    if(categoryMatches()&&aspectScopes.size===1){
+      const aspectScope=[...aspectScopes][0];
       for(const [name,values] of Object.entries(data.itemSpecifics||{})){
         if(!Array.isArray(values)||values.length!==1){result.skipped.push(name+': Mehrfachwert manuell prüfen');continue;}
         // Do not treat policy, identity, price or action controls as aspects.
         if(/sku|preis|price|versand|rücknahme|zahlung|standort|postleitzahl|speichern|veröffentlichen|einstellen|beschreibung|titel|kategorie/i.test(name)){continue;}
-        await fill(document,[name],values[0]);
+        await fill(aspectScope,[name],values[0]);
       }
-    }else result.skipped.push('Artikelmerkmale: Kategorie nicht eindeutig bestätigt');
+    }else result.skipped.push('Artikelmerkmale: Kategorie oder Merkmalsbereich nicht eindeutig bestätigt');
     // Location is never inferred from the seller account. Only a separate
     // user confirmation for this exact open draft permits prefill.
     if(request.locationConfirmed===true && data.location?.city && data.location?.postalCode && data.location?.country==='DE'){
@@ -933,8 +952,8 @@
 
   function completionTaskForSku(sku) {
     const matches=Object.values(readDraftTasks()).filter(task=>task?.sku===sku&&task?.completion?.sku===sku&&task.taskId);
-    if(matches.length!==1 || !Number.isFinite(matches[0].savedAt) ||
-      matches[0].savedAt>Date.now() || Date.now()-matches[0].savedAt>7*24*60*60*1000)return null;
+    if(matches.length!==1 || !Number.isFinite(matches[0].completion.capturedAt) ||
+      matches[0].completion.capturedAt>Date.now() || Date.now()-matches[0].completion.capturedAt>7*24*60*60*1000)return null;
     return matches[0];
   }
 
@@ -957,7 +976,7 @@
       const locationConfirmed=location?.country==='DE'&&!!location.city&&!!location.postalCode&&window.confirm('Ist '+location.postalCode+' '+location.city+' tatsächlich der Versandort dieses Artikels? Nur bei korrekter Herkunft bestätigen. Andere Felder werden auch bei Abbrechen ergänzt.');
       const result=await run({mode:'fill',draftId:probe.draftId,completion:task.completion,locationConfirmed:Boolean(locationConfirmed)});
       if(!result?.ok){setStatus(result?.error||'Formular konnte nicht eindeutig geprüft werden.','warn');return;}
-      setStatus('Entwurf '+result.sku+': '+result.filled.length+' Feld(er) ergänzt, '+result.existing.length+' bereits befüllt. '+(result.skipped.length?'Offen: '+result.skipped.join(' · ')+'. ':'')+'Bitte bei eBay kontrollieren und ggf. Dialog bestätigen. Nichts automatisch gespeichert oder veröffentlicht.','warn');
+      setStatus('Entwurf '+result.sku+': '+result.filled.length+' Feld(er) ergänzt, '+result.existing.length+' bereits befüllt. '+(result.skipped.length?'Offen: '+result.skipped.join(' · ')+'. ':'')+'Bitte bei eBay kontrollieren und ggf. Dialog bestätigen. Kein Speichern- oder Veröffentlichen-Klick ausgelöst.','warn');
     }catch(error){setStatus('Entwurfsergänzung nicht vollständig bestätigt: '+String(error?.message||'Unbekannter Fehler')+'. Bitte im geöffneten Entwurf prüfen; nichts erneut erstellen.','warn');}
     finally{completeDraftFromButton.running=false;}
   }
